@@ -154,7 +154,7 @@ inline Vec2 tileCenter(int x, int y) { return {(x + 0.5f) * TILE, (y + 0.5f) * T
 
 // ───────────────────────────── Statistiques ─────────────────────────────
 inline const Stats& stats(Kind k) {
-  static const Stats T[10] = {
+  static const Stats T[static_cast<int>(Kind::Count)] = {
       //  hp   spd  rng  dmg  cd    sight  splash tiles  {food, wood, gold}  time
       {40,   90,   0,   0, 1.0f, 5.0f,   0.f,    0,    {100,   0,   0},   4.5f},  // Worker
       {80,   80,  95,   9, 0.8f, 6.5f,   0.f,    0,    { 90,  40,   0},   6.0f},  // Archer
@@ -167,6 +167,8 @@ inline const Stats& stats(Kind k) {
       {1,     0,   0,   0, 1.0f, 0.0f,   0.f,    2,    {  0,   0,   0},   0.0f},  // Mine
       {1,     0,   0,   0, 1.0f, 0.0f,   0.f,    1,    {  0,   0,   0},   0.0f},  // Tree
   };
+  static_assert(sizeof(T) / sizeof(T[0]) == static_cast<size_t>(Kind::Count),
+                "Balance::stats() desynchronise avec enum class Kind");
   return T[static_cast<int>(k)];
 }
 
@@ -224,7 +226,7 @@ inline float dist(Vec2 a, Vec2 b) { return len(a - b); }
 
 // ───────────────────────────── Énumérations ─────────────────────────────
 enum class Res { Food = 0, Wood = 1, Gold = 2, Count = 3 };
-enum class Kind { Worker, Archer, Scout, Warrior, Militia, Hall, Barracks, Depot, Farm, Tower, Mine, Tree };
+enum class Kind { Worker, Archer, Scout, Warrior, Hall, Barracks, Depot, Farm, Mine, Tree, Count };
 enum class Order { None, Move, AttackMove, Attack, Gather, Build, Deconstruct };
 enum class GatherPhase { GoingToNode, Harvesting, Returning };
 enum class ScreenState { MainMenu, Playing, Paused };
@@ -828,7 +830,8 @@ void runMacro(World& w, const IntelSnapshot& intel) {
 
   // 1) Annuler les chantiers condamnés sous le feu pour récupérer 100 % des ressources
   for (const Entity* ub : intel.unfinished) {
-    if (ub->hp < stats(ub->kind).hp * 0.30f && ub->bld.progress < 0.72f &&
+    float expectedHp = stats(ub->kind).hp * (0.1f + 0.9f * ub->bld.progress);
+    if (ub->hp < expectedHp * 0.30f && ub->bld.progress < 0.72f &&
         isEnemyNearPoint(intel, ub->pos, TILE * 5.5f)) {
       if (Entity* b = w.get(ub->id)) {
         w.cancelBuild(*b);
@@ -1026,7 +1029,8 @@ void runMacro(World& w, const IntelSnapshot& intel) {
     else if (totalCombat >= (totalWorkers - 4)) wantWorkerNow = true;
   }
   // Avant la fin de la première caserne, lancer un 5e ouvrier immédiatement (il reste 200N pour 2 guerriers!)
-  if (barracks == 0 || (totalWorkers < 5 && !severeThreat)) {
+  if (!pauseWorkersForDefense && totalWorkers < maxWorkers &&
+      (barracks == 0 || (totalWorkers < 5 && !severeThreat))) {
     wantWorkerNow = true;
   }
 
@@ -1104,12 +1108,17 @@ void runMacro(World& w, const IntelSnapshot& intel) {
 
 // ───────────────────────────── Micro : Ouvriers ─────────────────────────────
 void microWorkers(World& w, const IntelSnapshot& intel, float dt) {
-  for (const Entity* cw : intel.myWorkers) {
-    auto it = w.ai.workerSafeTimer.find(cw->id);
-    if (it != w.ai.workerSafeTimer.end() && it->second > 0.f) {
-      it->second = std::max(0.f, it->second - dt);
+  for (auto it = w.ai.workerSafeTimer.begin(); it != w.ai.workerSafeTimer.end();) {
+    const Entity* worker = w.get(it->first);
+    if (!worker || !worker->alive || worker->kind != Kind::Worker || it->second <= dt) {
+      it = w.ai.workerSafeTimer.erase(it);
+    } else {
+      it->second -= dt;
+      ++it;
     }
+  }
 
+  for (const Entity* cw : intel.myWorkers) {
     const Entity* threat = closestEntity(intel.visEnemyCombat, cw->pos, TILE * 7.5f);
     if (!threat) continue;
 
@@ -1479,28 +1488,35 @@ constexpr float TWO_PI = 6.2831853f;
 bool isStationaryUnit(const Entity& u) {
   if (u.order == Order::None) return true;
   if (u.order == Order::Gather && u.gather.phase == GatherPhase::Harvesting) return true;
-  if (u.order == Order::Build && u.move.pathIdx >= u.move.path.size()) return true;
+  if ((u.order == Order::Build || u.order == Order::Deconstruct) &&
+      u.move.pathIdx >= u.move.path.size()) return true;
   if (u.order == Order::Attack && u.move.pathIdx >= u.move.path.size()) return true;
   return false;
 }
 
 bool isWorkingLocked(const Entity& u) {
   return (u.order == Order::Gather && u.gather.phase == GatherPhase::Harvesting) ||
-         (u.order == Order::Build && u.move.pathIdx >= u.move.path.size());
+         ((u.order == Order::Build || u.order == Order::Deconstruct) &&
+          u.move.pathIdx >= u.move.path.size());
 }
 
 bool isEcoTransit(const Entity& u) {
   return u.kind == Kind::Worker &&
-         (u.order == Order::Gather || u.order == Order::Build) &&
+         (u.order == Order::Gather || u.order == Order::Build ||
+          u.order == Order::Deconstruct) &&
          !isStationaryUnit(u);
 }
 
 bool unitsCollide(const Entity& mover, const Entity& other) {
   if (mover.team != other.team) return true;
-  if (mover.kind == Kind::Worker && (mover.order == Order::Gather || mover.order == Order::Build)) {
+  if (mover.kind == Kind::Worker &&
+      (mover.order == Order::Gather || mover.order == Order::Build ||
+       mover.order == Order::Deconstruct)) {
     return false;
   }
-  if (other.kind == Kind::Worker && (other.order == Order::Gather || other.order == Order::Build) &&
+  if (other.kind == Kind::Worker &&
+      (other.order == Order::Gather || other.order == Order::Build ||
+       other.order == Order::Deconstruct) &&
       !isStationaryUnit(other)) {
     return false;
   }
@@ -1552,7 +1568,8 @@ bool isSpotTaken(const World& w, Vec2 pos, float radius, int ignoreId, float ext
     if (o->order == Order::Move ||
         o->order == Order::AttackMove ||
         (o->order == Order::Gather && o->gather.phase == GatherPhase::GoingToNode) ||
-        (o->order == Order::Build && o->move.pathIdx < o->move.path.size())) {
+        ((o->order == Order::Build || o->order == Order::Deconstruct) &&
+         o->move.pathIdx < o->move.path.size())) {
       Vec2 reserved = !o->move.path.empty() ? o->move.path.back() : o->move.dest;
       Vec2 d = pos - reserved;
       if (d.x * d.x + d.y * d.y < minD2) return true;
@@ -2138,7 +2155,8 @@ bool World::followPath(Entity& e, float dt) {
 
 void World::pathToEntity(Entity& e, const Entity& t) {
   Vec2 goal = t.pos;
-  if (e.kind == Kind::Worker && (e.order == Order::Build || isResourceNode(t))) {
+  if (e.kind == Kind::Worker &&
+      (e.order == Order::Build || e.order == Order::Deconstruct || isResourceNode(t))) {
     if (!findWorkSpotAround(t, e, goal)) {
       if (isBlockingStructure(t)) {
         e.move.dest = t.pos;
@@ -2181,6 +2199,21 @@ void World::moveToward(Entity& e, const Entity& t, float dt) {
 }
 
 float World::reachDist(const Entity& u, const Entity& t) const {
+  if (isStructure(u) && isStructure(t)) {
+    int un = stats(u.kind).tiles;
+    int tn = stats(t.kind).tiles;
+    float ux0 = static_cast<float>(u.bld.tx * TILE);
+    float uy0 = static_cast<float>(u.bld.ty * TILE);
+    float ux1 = static_cast<float>((u.bld.tx + un) * TILE);
+    float uy1 = static_cast<float>((u.bld.ty + un) * TILE);
+    float tx0 = static_cast<float>(t.bld.tx * TILE);
+    float ty0 = static_cast<float>(t.bld.ty * TILE);
+    float tx1 = static_cast<float>((t.bld.tx + tn) * TILE);
+    float ty1 = static_cast<float>((t.bld.ty + tn) * TILE);
+    float dx = std::max({0.f, tx0 - ux1, ux0 - tx1});
+    float dy = std::max({0.f, ty0 - uy1, uy0 - ty1});
+    return std::sqrt(dx * dx + dy * dy);
+  }
   if (isStructure(t)) {
     int n = stats(t.kind).tiles;
     float x0 = static_cast<float>(t.bld.tx * TILE);
@@ -2198,6 +2231,20 @@ float World::reachDist(const Entity& u, const Entity& t) const {
 #include <algorithm>
 
 using namespace Balance;
+
+namespace {
+
+void pathAttackMove(World& w, Entity& e) {
+  bool reached = false;
+  e.move.path = w.findPathEx(e.pos, e.move.dest, true, &reached);
+  e.move.pathIdx = 0;
+  if (!reached && !e.move.path.empty()) {
+    e.move.dest = e.move.path.back();
+    e.move.attackMoveDest = e.move.dest;
+  }
+}
+
+}  // namespace
 
 void World::orderAttack(Entity& e, int target, bool aut, bool keepAttackMove) {
   releaseFarmSlot(e);
@@ -2232,8 +2279,7 @@ void World::orderAttackMove(Entity& e, Vec2 d, bool append) {
   e.move.dest = d;
   e.move.repath = 0.f;
   e.move.stuckTimer = 0.f;
-  e.move.path = findPath(e.pos, d);
-  e.move.pathIdx = 0;
+  pathAttackMove(*this, e);
   e.combat.scanTimer = 0.f;
 }
 
@@ -2341,8 +2387,7 @@ void World::updateAttackMove(Entity& e, float dt) {
       if (findFreeSpotNear(e.move.dest, unitRadius(e.kind), e.id, alt) && dist(alt, e.pos) > 2.f) {
         e.move.dest = alt;
         e.move.attackMoveDest = alt;
-        e.move.path = findPath(e.pos, alt);
-        e.move.pathIdx = 0;
+        pathAttackMove(*this, e);
         e.move.stuckTimer = 0.f;
         return;
       }
@@ -2361,8 +2406,7 @@ void World::updateAttackMove(Entity& e, float dt) {
         e.move.attackMoveDest = alt;
       }
     }
-    e.move.path = findPath(e.pos, e.move.dest);
-    e.move.pathIdx = 0;
+    pathAttackMove(*this, e);
   }
 }
 
@@ -2379,8 +2423,7 @@ void World::updateAttack(Entity& e, float dt) {
       e.order = Order::AttackMove;
       e.target = -1;
       e.move.dest = e.move.attackMoveDest;
-      e.move.path = findPath(e.pos, e.move.dest);
-      e.move.pathIdx = 0;
+      pathAttackMove(*this, e);
       e.move.repath = 0.f;
       e.move.stuckTimer = 0.f;
       e.combat.scanTimer = 0.15f;
@@ -2398,7 +2441,7 @@ void World::updateAttack(Entity& e, float dt) {
     return;
   }
 
-  if (isStructure(*t)) {
+  if (isStructure(*t) && e.combat.autoTarget) {
     e.combat.scanTimer -= dt;
     if (e.combat.scanTimer <= 0.f) {
       e.combat.scanTimer = 0.4f;
@@ -3101,6 +3144,13 @@ void World::updateGather(Entity& e, float dt) {
   }
 
   if (e.gather.phase == GatherPhase::Harvesting) {
+    if (node->kind != Kind::Farm && reachDist(e, *node) > TILE * 1.4f) {
+      e.gather.phase = GatherPhase::GoingToNode;
+      e.move.path.clear();
+      e.move.pathIdx = 0;
+      e.move.repath = 0.f;
+      return;
+    }
     if (node->kind == Kind::Farm) {
       if (node->bld.progress < 1.f || node->bld.deconstructing || node->bld.selfDestructing) {
         releaseFarmSlot(e);
@@ -3293,13 +3343,22 @@ bool World::train(Entity& b, Kind k) {
   if (static_cast<int>(b.bld.queue.size()) >= MAX_TRAIN_QUEUE || !canAfford(b.team, s.cost)) {
     return false;
   }
-  if (countUnits(b.team) + static_cast<int>(b.bld.queue.size()) >= MAX_UNITS) {
+  if (countUnits(b.team) + countQueuedUnits(b.team) >= MAX_UNITS) {
     return false;
   }
 
   spend(b.team, s.cost);
   b.bld.queue.push_back(k);
   return true;
+}
+
+int World::countQueuedUnits(int team) const {
+  int count = 0;
+  for (const Entity& e : ents) {
+    if (!e.alive || e.team != team || !isStructure(e)) continue;
+    count += static_cast<int>(e.bld.queue.size());
+  }
+  return count;
 }
 
 bool World::train(Entity& b) {
@@ -3920,6 +3979,7 @@ struct World {
   void cleanupDead();
   void spawnWorker(Entity& hall);
   int countUnits(int team) const;
+  int countQueuedUnits(int team) const;
   void addPing(Vec2 pos, int r, int g, int b);
   void addProjectile(Vec2 from, Vec2 to, float splashRadius, int r, int g, int b);
   void emitSfx(SfxType type, Vec2 pos = {0.f, 0.f}, int team = -1, bool worldSpace = true);
@@ -5146,6 +5206,7 @@ void stepVolume(float delta);
 ==================== C:\Users\Djahnis\Downloads\mini_rts\src\ui\Font.cpp ====================
 #include "Font.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdint>
@@ -5311,7 +5372,7 @@ void textCentered(SDL_Renderer* r, int cx, int cy, const std::string& str, int s
 ==================== C:\Users\Djahnis\Downloads\mini_rts\src\ui\Font.h ====================
 #pragma once
 
-#include <SDL2/SDL.h>
+#include <SDL.h>
 #include <string>
 
 namespace Draw {
@@ -5362,12 +5423,15 @@ bool toggleFullscreen(SDL_Window* window, UIState& ui) {
       return false;
     }
     SDL_SetWindowBordered(window, SDL_TRUE);
-    SDL_SetWindowPosition(window, ui.windowedX, ui.windowedY);
     SDL_SetWindowSize(window, ui.windowedW, ui.windowedH);
+    SDL_SetWindowPosition(window, ui.windowedX, ui.windowedY);
     ui.fullscreen = false;
     return true;
   }
 
+  SDL_GetWindowPosition(window, &ui.windowedX, &ui.windowedY);
+  SDL_GetWindowSize(window, &ui.windowedW, &ui.windowedH);
+  ui.windowedBoundsSaved = true;
   if (SDL_SetWindowFullscreen(window, SDL_WINDOW_FULLSCREEN_DESKTOP) != 0) {
     SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "Unable to enter fullscreen: %s", SDL_GetError());
     return false;
@@ -6471,6 +6535,12 @@ void pruneSelection(const World& w, UIState& ui) {
   for (auto& grp : ui.groups) {
     grp.erase(std::remove_if(grp.begin(), grp.end(), isDead), grp.end());
   }
+  if (w.state != 0) {
+    ui.dragging = false;
+    ui.placing = false;
+    ui.attackMoveMode = false;
+    clearRightDrag(ui);
+  }
   if (ui.attackMoveMode && !hasCombatSelected(w, ui)) {
     ui.attackMoveMode = false;
     if (ui.rdragAttackMove) clearRightDrag(ui);
@@ -6510,8 +6580,12 @@ void updateCamera(UIState& ui, float dt) {
   if (ui.screen != ScreenState::Playing) return;
   const Uint8* ks = SDL_GetKeyboardState(nullptr);
   const bool ctrl = ks[SDL_SCANCODE_LCTRL] || ks[SDL_SCANCODE_RCTRL];
+  const SDL_Scancode cameraLeft = SDL_GetScancodeFromKey(SDLK_a);
   float speed = CAMERA_SPEED / ui.zoom;
-  if (ks[SDL_SCANCODE_LEFT]  || (!ctrl && ks[SDL_SCANCODE_A])) ui.cam.x -= speed * dt;
+  if (ks[SDL_SCANCODE_LEFT] ||
+      (!ctrl && cameraLeft != SDL_SCANCODE_UNKNOWN && ks[cameraLeft])) {
+    ui.cam.x -= speed * dt;
+  }
   if (ks[SDL_SCANCODE_RIGHT] || (!ctrl && ks[SDL_SCANCODE_D])) ui.cam.x += speed * dt;
   if (ks[SDL_SCANCODE_UP]    || (!ctrl && ks[SDL_SCANCODE_W])) ui.cam.y -= speed * dt;
   if (ks[SDL_SCANCODE_DOWN]  || (!ctrl && ks[SDL_SCANCODE_S])) ui.cam.y += speed * dt;
@@ -6744,7 +6818,7 @@ void handleKeyDown(const SDL_KeyboardEvent& kev, World& w, UIState& ui) {
   bool hasCombat = hasCombatSelected(w, ui);
   bool hasWorkers = hasWorkerSelected(w, ui);
 
-  if (key == SDLK_f) {
+  if (!kev.repeat && key == SDLK_f) {
     if (hasCombat) {
       ui.placing = false;
       clearRightDrag(ui);
@@ -6763,19 +6837,19 @@ void handleKeyDown(const SDL_KeyboardEvent& kev, World& w, UIState& ui) {
   }
 
   if (hasWorkers) {
-    if (key == SDLK_e) {
+    if (!kev.repeat && key == SDLK_e) {
       ui.attackMoveMode = false;
       clearRightDrag(ui);
       ui.placing = true;
       ui.placeKind = Kind::Depot;
       Audio::play(SfxType::UIButton);
-    } else if (key == SDLK_b) {
+    } else if (!kev.repeat && key == SDLK_b) {
       ui.attackMoveMode = false;
       clearRightDrag(ui);
       ui.placing = true;
       ui.placeKind = Kind::Barracks;
       Audio::play(SfxType::UIButton);
-    } else if (key == SDLK_h) {
+    } else if (!kev.repeat && key == SDLK_h) {
       ui.attackMoveMode = false;
       clearRightDrag(ui);
       ui.placing = true;
@@ -6784,11 +6858,11 @@ void handleKeyDown(const SDL_KeyboardEvent& kev, World& w, UIState& ui) {
     }
   }
 
-  if (key == SDLK_q && hasProducerSelected(w, ui)) {
+  if (!kev.repeat && key == SDLK_q && hasProducerSelected(w, ui)) {
     trainSelected(w, ui);
   }
 
-  if (key == SDLK_e && !hasWorkers) {
+  if (!kev.repeat && key == SDLK_e && !hasWorkers) {
     if (hasHallSelected(w, ui)) trainScoutSelected(w, ui);
     if (hasBarracksSelected(w, ui)) trainWarriorSelected(w, ui);
   }
@@ -6826,8 +6900,16 @@ void handleMouseDown(const SDL_MouseButtonEvent& ev, World& w, UIState& ui,
 
     UIAction act = UIAction::None;
     int payload = -1;
-    if (Renderer::hitTestButtons(w, ui, ev.x, ev.y, act, payload)) {
-      handleAction(act, payload, w, ui, window, running);
+    bool enabled = false;
+    if (Renderer::hitTestButtons(w, ui, ev.x, ev.y, act, payload, enabled)) {
+      if (enabled) handleAction(act, payload, w, ui, window, running);
+      else Audio::play(SfxType::Error);
+      return;
+    }
+    if (ui.screen == ScreenState::Playing &&
+        ((ev.x >= 8 && ev.x < 683 && ev.y >= 8 && ev.y < 48) ||
+         (!ui.sel.empty() && ev.x >= 8 && ev.x < 654 &&
+          ev.y >= SCREEN_H - 98 && ev.y < SCREEN_H - 8))) {
       return;
     }
     if (ui.screen != ScreenState::Playing || w.state != 0) return;
@@ -6887,6 +6969,11 @@ void handleMouseDown(const SDL_MouseButtonEvent& ev, World& w, UIState& ui,
     ui.dragY = ev.y;
   } else if (ev.button == SDL_BUTTON_RIGHT) {
     if (ui.screen != ScreenState::Playing || w.state != 0) return;
+    if ((ev.x >= 8 && ev.x < 683 && ev.y >= 8 && ev.y < 48) ||
+        (!ui.sel.empty() && ev.x >= 8 && ev.x < 654 &&
+         ev.y >= SCREEN_H - 98 && ev.y < SCREEN_H - 8)) {
+      return;
+    }
     if (ui.rdragPending && ui.rdragAttackMove) {
       clearRightDrag(ui);
       ui.attackMoveMode = false;
@@ -7180,7 +7267,7 @@ void drawEntity(SDL_Renderer* r, const World& w, const UIState& ui, const Entity
       Draw::textCentered(r, sx, sy - (hasLowerBar ? 14 : 0), std::to_string(secs) + "S", 2, 255, 245, 230);
     }
 
-    if (!e.bld.queue.empty()) {
+    if (e.team == 0 && !e.bld.queue.empty()) {
       Draw::rect(r, px, py + sz + 2,
                  static_cast<int>(sz * e.bld.trainTimer / stats(e.bld.queue[0]).time), 4, 80, 200, 255);
       const float qmx = ui.mx / ui.zoom;
@@ -7908,14 +7995,16 @@ std::vector<UIButton> activeButtons(const World& w, const UIState& ui) {
 }
 
 bool hitTestButtons(const World& w, const UIState& ui, int mx, int my,
-                    UIAction& outAction, int& outPayload) {
+                    UIAction& outAction, int& outPayload, bool& outEnabled) {
   for (const auto& b : activeButtons(w, ui)) {
-    if (b.hit(mx, my)) {
+    if (b.contains(mx, my)) {
       outAction = b.action;
       outPayload = b.payload;
+      outEnabled = b.enabled;
       return true;
     }
   }
+  outEnabled = false;
   return false;
 }
 
@@ -8007,6 +8096,10 @@ struct UIButton {
 
   bool hit(int mx, int my) const {
     return enabled && mx >= x && mx < x + w && my >= y && my < y + h;
+  }
+
+  bool contains(int mx, int my) const {
+    return mx >= x && mx < x + w && my >= y && my < y + h;
   }
 };
 
@@ -8113,6 +8206,6 @@ namespace Renderer {
 SDL_Rect worldQueueRect(const Entity& b, size_t queueIdx, const UIState& ui);
 std::vector<UIButton> activeButtons(const World& w, const UIState& ui);
 bool hitTestButtons(const World& w, const UIState& ui, int mx, int my,
-                    UIAction& outAction, int& outPayload);
+                    UIAction& outAction, int& outPayload, bool& outEnabled);
 void render(SDL_Renderer* r, const World& w, const UIState& ui);
 }  // namespace Renderer

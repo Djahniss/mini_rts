@@ -67,12 +67,14 @@ Entity& World::add(Kind k, int team, Vec2 pos) {
 void World::cleanupDead() {
   if (!dirtyDead) return;
   dirtyDead = false;
-  for (auto& e : ents) {
-    if (!e.alive && isStructure(e)) stamp(e, false);
-  }
   ents.erase(std::remove_if(ents.begin(), ents.end(),
                             [](const Entity& e) { return !e.alive; }),
              ents.end());
+  blocked = terrain;
+  occupied = terrain;
+  for (const auto& e : ents) {
+    if (e.alive && isStructure(e)) stamp(e, true);
+  }
   rebuildIndexes();
   syncFarmSlots();
 }

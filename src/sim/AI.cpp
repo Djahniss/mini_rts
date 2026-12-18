@@ -400,7 +400,7 @@ void runMacro(World& w, const IntelSnapshot& intel) {
   const int halls = static_cast<int>(intel.myHalls.size());
   const int barracks = static_cast<int>(intel.myBarracks.size());
   const int farms = static_cast<int>(intel.myFarms.size());
-  const int depots = static_cast<int>(intel.myDepots.size());
+  int depots = static_cast<int>(intel.myDepots.size());
   const int unfinishedFarms = [&]() {
     int c = 0;
     for (const Entity* f : intel.myFarms) if (f->bld.progress < 1.f) c++;
@@ -485,17 +485,29 @@ void runMacro(World& w, const IntelSnapshot& intel) {
     if (!underAttack && workers >= 7 && barracks >= 1 && farms >= 1 &&
         depots < 2 && w.wood(AI_TEAM) >= 115 && w.canAfford(AI_TEAM, stats(Kind::Depot).cost)) {
       int targetMine = w.nearestMine(hall->pos);
+      bool depotPlaced = false;
       if (targetMine >= 0) {
         const Entity* mine = w.get(targetMine);
         Entity* drop = w.nearestDropOff(AI_TEAM, mine->pos);
-        if (drop && dist(mine->pos, drop->pos) > TILE * 4.5f &&
+        bool depotNearby = false;
+        for (const Entity* depot : intel.myDepots) {
+          if (depot->alive && dist(mine->pos, depot->pos) <= TILE * 4.5f) {
+            depotNearby = true;
+            break;
+          }
+        }
+        if (!depotNearby && drop && dist(mine->pos, drop->pos) > TILE * 4.5f &&
             !isEnemyNearPoint(intel, mine->pos, TILE * 8.f)) {
           Entity* d = placeNearDir(w, Kind::Depot, mine->bld.tx, mine->bld.ty,
                                    hall->pos - mine->pos, 2, 4, false);
           assignBuildersSafe(w, intel, d, 1);
+          if (d) {
+            depots++;
+            depotPlaced = true;
+          }
         }
       }
-      if (depots == 1 && workers >= 10 && w.wood(AI_TEAM) >= 135) {
+      if (!depotPlaced && depots == 1 && workers >= 10 && w.wood(AI_TEAM) >= 135) {
         int treeId = w.nearestReachableTree(hall->pos, hall->pos);
         if (treeId >= 0) {
           const Entity* tree = w.get(treeId);
@@ -505,6 +517,7 @@ void runMacro(World& w, const IntelSnapshot& intel) {
             Entity* d = placeNearDir(w, Kind::Depot, tree->bld.tx, tree->bld.ty,
                                      hall->pos - tree->pos, 2, 4, false);
             assignBuildersSafe(w, intel, d, 1);
+            if (d) depots++;
           }
         }
       }
@@ -624,7 +637,7 @@ void runMacro(World& w, const IntelSnapshot& intel) {
   int totalW = warriors + queuedWarriors;
   int totalA = archers + queuedArchers;
   int totalCombat = totalW + totalA;
-  int maxWorkers = (halls >= 2) ? 16 : 10;
+  int maxWorkers = (halls >= 2) ? 16 : 12;
 
   bool pauseWorkersForDefense = severeThreat && totalWorkers >= 5 && totalCombat < 5;
 
@@ -778,6 +791,20 @@ void microScouts(World& w, const IntelSnapshot& intel) {
     if (!u) continue;
 
     // Fuir toute unité de combat ou le canon du QG ennemi
+    if (!w.ai.scoutWaypoints.empty()) {
+      Vec2 wp = w.ai.scoutWaypoints[w.ai.scoutIdx % w.ai.scoutWaypoints.size()];
+      bool waypointThreatened = false;
+      for (const Entity* eb : intel.visEnemyBlds) {
+        if (eb->kind == Kind::Hall && dist(wp, eb->pos) < TILE * 10.2f) {
+          waypointThreatened = true;
+          break;
+        }
+      }
+      if (waypointThreatened) {
+        w.ai.scoutIdx = (w.ai.scoutIdx + 1) % w.ai.scoutWaypoints.size();
+      }
+    }
+
     Vec2 threatVec{0.f, 0.f};
     bool danger = false;
     for (const Entity* ec : intel.visEnemyCombat) {
