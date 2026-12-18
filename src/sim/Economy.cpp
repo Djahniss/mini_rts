@@ -626,6 +626,13 @@ void World::updateGather(Entity& e, float dt) {
   }
 
   if (e.gather.phase == GatherPhase::Harvesting) {
+    if (node->kind != Kind::Farm && reachDist(e, *node) > TILE * 1.4f) {
+      e.gather.phase = GatherPhase::GoingToNode;
+      e.move.path.clear();
+      e.move.pathIdx = 0;
+      e.move.repath = 0.f;
+      return;
+    }
     if (node->kind == Kind::Farm) {
       if (node->bld.progress < 1.f || node->bld.deconstructing || node->bld.selfDestructing) {
         releaseFarmSlot(e);
@@ -818,13 +825,22 @@ bool World::train(Entity& b, Kind k) {
   if (static_cast<int>(b.bld.queue.size()) >= MAX_TRAIN_QUEUE || !canAfford(b.team, s.cost)) {
     return false;
   }
-  if (countUnits(b.team) + static_cast<int>(b.bld.queue.size()) >= MAX_UNITS) {
+  if (countUnits(b.team) + countQueuedUnits(b.team) >= MAX_UNITS) {
     return false;
   }
 
   spend(b.team, s.cost);
   b.bld.queue.push_back(k);
   return true;
+}
+
+int World::countQueuedUnits(int team) const {
+  int count = 0;
+  for (const Entity& e : ents) {
+    if (!e.alive || e.team != team || !isStructure(e)) continue;
+    count += static_cast<int>(e.bld.queue.size());
+  }
+  return count;
 }
 
 bool World::train(Entity& b) {

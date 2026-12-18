@@ -54,6 +54,10 @@ struct UIButton {
   bool hit(int mx, int my) const {
     return enabled && mx >= x && mx < x + w && my >= y && my < y + h;
   }
+
+  bool contains(int mx, int my) const {
+    return mx >= x && mx < x + w && my >= y && my < y + h;
+  }
 };
 
 struct FormationSlotPreview {
@@ -159,6 +163,6 @@ namespace Renderer {
 SDL_Rect worldQueueRect(const Entity& b, size_t queueIdx, const UIState& ui);
 std::vector<UIButton> activeButtons(const World& w, const UIState& ui);
 bool hitTestButtons(const World& w, const UIState& ui, int mx, int my,
-                    UIAction& outAction, int& outPayload);
+                    UIAction& outAction, int& outPayload, bool& outEnabled);
 void render(SDL_Renderer* r, const World& w, const UIState& ui);
 }  // namespace Renderer

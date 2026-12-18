@@ -158,7 +158,7 @@ void drawEntity(SDL_Renderer* r, const World& w, const UIState& ui, const Entity
       Draw::textCentered(r, sx, sy - (hasLowerBar ? 14 : 0), std::to_string(secs) + "S", 2, 255, 245, 230);
     }
 
-    if (!e.bld.queue.empty()) {
+    if (e.team == 0 && !e.bld.queue.empty()) {
       Draw::rect(r, px, py + sz + 2,
                  static_cast<int>(sz * e.bld.trainTimer / stats(e.bld.queue[0]).time), 4, 80, 200, 255);
       const float qmx = ui.mx / ui.zoom;
@@ -886,14 +886,16 @@ std::vector<UIButton> activeButtons(const World& w, const UIState& ui) {
 }
 
 bool hitTestButtons(const World& w, const UIState& ui, int mx, int my,
-                    UIAction& outAction, int& outPayload) {
+                    UIAction& outAction, int& outPayload, bool& outEnabled) {
   for (const auto& b : activeButtons(w, ui)) {
-    if (b.hit(mx, my)) {
+    if (b.contains(mx, my)) {
       outAction = b.action;
       outPayload = b.payload;
+      outEnabled = b.enabled;
       return true;
     }
   }
+  outEnabled = false;
   return false;
 }
 

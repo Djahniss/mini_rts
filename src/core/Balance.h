@@ -57,7 +57,7 @@ inline Vec2 tileCenter(int x, int y) { return {(x + 0.5f) * TILE, (y + 0.5f) * T
 
 // ───────────────────────────── Statistiques ─────────────────────────────
 inline const Stats& stats(Kind k) {
-  static const Stats T[10] = {
+  static const Stats T[static_cast<int>(Kind::Count)] = {
       //  hp   spd  rng  dmg  cd    sight  splash tiles  {food, wood, gold}  time
       {40,   90,   0,   0, 1.0f, 5.0f,   0.f,    0,    {100,   0,   0},   4.5f},  // Worker
       {80,   80,  95,   9, 0.8f, 6.5f,   0.f,    0,    { 90,  40,   0},   6.0f},  // Archer
@@ -70,6 +70,8 @@ inline const Stats& stats(Kind k) {
       {1,     0,   0,   0, 1.0f, 0.0f,   0.f,    2,    {  0,   0,   0},   0.0f},  // Mine
       {1,     0,   0,   0, 1.0f, 0.0f,   0.f,    1,    {  0,   0,   0},   0.0f},  // Tree
   };
+  static_assert(sizeof(T) / sizeof(T[0]) == static_cast<size_t>(Kind::Count),
+                "Balance::stats() desynchronise avec enum class Kind");
   return T[static_cast<int>(k)];
 }
 

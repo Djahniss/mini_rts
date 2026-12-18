@@ -30,12 +30,15 @@ bool toggleFullscreen(SDL_Window* window, UIState& ui) {
       return false;
     }
     SDL_SetWindowBordered(window, SDL_TRUE);
-    SDL_SetWindowPosition(window, ui.windowedX, ui.windowedY);
     SDL_SetWindowSize(window, ui.windowedW, ui.windowedH);
+    SDL_SetWindowPosition(window, ui.windowedX, ui.windowedY);
     ui.fullscreen = false;
     return true;
   }
 
+  SDL_GetWindowPosition(window, &ui.windowedX, &ui.windowedY);
+  SDL_GetWindowSize(window, &ui.windowedW, &ui.windowedH);
+  ui.windowedBoundsSaved = true;
   if (SDL_SetWindowFullscreen(window, SDL_WINDOW_FULLSCREEN_DESKTOP) != 0) {
     SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "Unable to enter fullscreen: %s", SDL_GetError());
     return false;
@@ -1139,6 +1142,12 @@ void pruneSelection(const World& w, UIState& ui) {
   for (auto& grp : ui.groups) {
     grp.erase(std::remove_if(grp.begin(), grp.end(), isDead), grp.end());
   }
+  if (w.state != 0) {
+    ui.dragging = false;
+    ui.placing = false;
+    ui.attackMoveMode = false;
+    clearRightDrag(ui);
+  }
   if (ui.attackMoveMode && !hasCombatSelected(w, ui)) {
     ui.attackMoveMode = false;
     if (ui.rdragAttackMove) clearRightDrag(ui);
@@ -1178,8 +1187,12 @@ void updateCamera(UIState& ui, float dt) {
   if (ui.screen != ScreenState::Playing) return;
   const Uint8* ks = SDL_GetKeyboardState(nullptr);
   const bool ctrl = ks[SDL_SCANCODE_LCTRL] || ks[SDL_SCANCODE_RCTRL];
+  const SDL_Scancode cameraLeft = SDL_GetScancodeFromKey(SDLK_a);
   float speed = CAMERA_SPEED / ui.zoom;
-  if (ks[SDL_SCANCODE_LEFT]  || (!ctrl && ks[SDL_SCANCODE_A])) ui.cam.x -= speed * dt;
+  if (ks[SDL_SCANCODE_LEFT] ||
+      (!ctrl && cameraLeft != SDL_SCANCODE_UNKNOWN && ks[cameraLeft])) {
+    ui.cam.x -= speed * dt;
+  }
   if (ks[SDL_SCANCODE_RIGHT] || (!ctrl && ks[SDL_SCANCODE_D])) ui.cam.x += speed * dt;
   if (ks[SDL_SCANCODE_UP]    || (!ctrl && ks[SDL_SCANCODE_W])) ui.cam.y -= speed * dt;
   if (ks[SDL_SCANCODE_DOWN]  || (!ctrl && ks[SDL_SCANCODE_S])) ui.cam.y += speed * dt;
@@ -1412,7 +1425,7 @@ void handleKeyDown(const SDL_KeyboardEvent& kev, World& w, UIState& ui) {
   bool hasCombat = hasCombatSelected(w, ui);
   bool hasWorkers = hasWorkerSelected(w, ui);
 
-  if (key == SDLK_f) {
+  if (!kev.repeat && key == SDLK_f) {
     if (hasCombat) {
       ui.placing = false;
       clearRightDrag(ui);
@@ -1431,19 +1444,19 @@ void handleKeyDown(const SDL_KeyboardEvent& kev, World& w, UIState& ui) {
   }
 
   if (hasWorkers) {
-    if (key == SDLK_e) {
+    if (!kev.repeat && key == SDLK_e) {
       ui.attackMoveMode = false;
       clearRightDrag(ui);
       ui.placing = true;
       ui.placeKind = Kind::Depot;
       Audio::play(SfxType::UIButton);
-    } else if (key == SDLK_b) {
+    } else if (!kev.repeat && key == SDLK_b) {
       ui.attackMoveMode = false;
       clearRightDrag(ui);
       ui.placing = true;
       ui.placeKind = Kind::Barracks;
       Audio::play(SfxType::UIButton);
-    } else if (key == SDLK_h) {
+    } else if (!kev.repeat && key == SDLK_h) {
       ui.attackMoveMode = false;
       clearRightDrag(ui);
       ui.placing = true;
@@ -1452,11 +1465,11 @@ void handleKeyDown(const SDL_KeyboardEvent& kev, World& w, UIState& ui) {
     }
   }
 
-  if (key == SDLK_q && hasProducerSelected(w, ui)) {
+  if (!kev.repeat && key == SDLK_q && hasProducerSelected(w, ui)) {
     trainSelected(w, ui);
   }
 
-  if (key == SDLK_e && !hasWorkers) {
+  if (!kev.repeat && key == SDLK_e && !hasWorkers) {
     if (hasHallSelected(w, ui)) trainScoutSelected(w, ui);
     if (hasBarracksSelected(w, ui)) trainWarriorSelected(w, ui);
   }
@@ -1494,8 +1507,16 @@ void handleMouseDown(const SDL_MouseButtonEvent& ev, World& w, UIState& ui,
 
     UIAction act = UIAction::None;
     int payload = -1;
-    if (Renderer::hitTestButtons(w, ui, ev.x, ev.y, act, payload)) {
-      handleAction(act, payload, w, ui, window, running);
+    bool enabled = false;
+    if (Renderer::hitTestButtons(w, ui, ev.x, ev.y, act, payload, enabled)) {
+      if (enabled) handleAction(act, payload, w, ui, window, running);
+      else Audio::play(SfxType::Error);
+      return;
+    }
+    if (ui.screen == ScreenState::Playing &&
+        ((ev.x >= 8 && ev.x < 683 && ev.y >= 8 && ev.y < 48) ||
+         (!ui.sel.empty() && ev.x >= 8 && ev.x < 654 &&
+          ev.y >= SCREEN_H - 98 && ev.y < SCREEN_H - 8))) {
       return;
     }
     if (ui.screen != ScreenState::Playing || w.state != 0) return;
@@ -1555,6 +1576,11 @@ void handleMouseDown(const SDL_MouseButtonEvent& ev, World& w, UIState& ui,
     ui.dragY = ev.y;
   } else if (ev.button == SDL_BUTTON_RIGHT) {
     if (ui.screen != ScreenState::Playing || w.state != 0) return;
+    if ((ev.x >= 8 && ev.x < 683 && ev.y >= 8 && ev.y < 48) ||
+        (!ui.sel.empty() && ev.x >= 8 && ev.x < 654 &&
+         ev.y >= SCREEN_H - 98 && ev.y < SCREEN_H - 8)) {
+      return;
+    }
     if (ui.rdragPending && ui.rdragAttackMove) {
       clearRightDrag(ui);
       ui.attackMoveMode = false;

@@ -438,7 +438,8 @@ void runMacro(World& w, const IntelSnapshot& intel) {
 
   // 1) Annuler les chantiers condamnés sous le feu pour récupérer 100 % des ressources
   for (const Entity* ub : intel.unfinished) {
-    if (ub->hp < stats(ub->kind).hp * 0.30f && ub->bld.progress < 0.72f &&
+    float expectedHp = stats(ub->kind).hp * (0.1f + 0.9f * ub->bld.progress);
+    if (ub->hp < expectedHp * 0.30f && ub->bld.progress < 0.72f &&
         isEnemyNearPoint(intel, ub->pos, TILE * 5.5f)) {
       if (Entity* b = w.get(ub->id)) {
         w.cancelBuild(*b);
@@ -636,7 +637,8 @@ void runMacro(World& w, const IntelSnapshot& intel) {
     else if (totalCombat >= (totalWorkers - 4)) wantWorkerNow = true;
   }
   // Avant la fin de la première caserne, lancer un 5e ouvrier immédiatement (il reste 200N pour 2 guerriers!)
-  if (barracks == 0 || (totalWorkers < 5 && !severeThreat)) {
+  if (!pauseWorkersForDefense && totalWorkers < maxWorkers &&
+      (barracks == 0 || (totalWorkers < 5 && !severeThreat))) {
     wantWorkerNow = true;
   }
 
@@ -714,12 +716,17 @@ void runMacro(World& w, const IntelSnapshot& intel) {
 
 // ───────────────────────────── Micro : Ouvriers ─────────────────────────────
 void microWorkers(World& w, const IntelSnapshot& intel, float dt) {
-  for (const Entity* cw : intel.myWorkers) {
-    auto it = w.ai.workerSafeTimer.find(cw->id);
-    if (it != w.ai.workerSafeTimer.end() && it->second > 0.f) {
-      it->second = std::max(0.f, it->second - dt);
+  for (auto it = w.ai.workerSafeTimer.begin(); it != w.ai.workerSafeTimer.end();) {
+    const Entity* worker = w.get(it->first);
+    if (!worker || !worker->alive || worker->kind != Kind::Worker || it->second <= dt) {
+      it = w.ai.workerSafeTimer.erase(it);
+    } else {
+      it->second -= dt;
+      ++it;
     }
+  }
 
+  for (const Entity* cw : intel.myWorkers) {
     const Entity* threat = closestEntity(intel.visEnemyCombat, cw->pos, TILE * 7.5f);
     if (!threat) continue;
 

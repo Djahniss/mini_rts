@@ -4,6 +4,20 @@
 
 using namespace Balance;
 
+namespace {
+
+void pathAttackMove(World& w, Entity& e) {
+  bool reached = false;
+  e.move.path = w.findPathEx(e.pos, e.move.dest, true, &reached);
+  e.move.pathIdx = 0;
+  if (!reached && !e.move.path.empty()) {
+    e.move.dest = e.move.path.back();
+    e.move.attackMoveDest = e.move.dest;
+  }
+}
+
+}  // namespace
+
 void World::orderAttack(Entity& e, int target, bool aut, bool keepAttackMove) {
   releaseFarmSlot(e);
   if (!keepAttackMove) {
@@ -37,8 +51,7 @@ void World::orderAttackMove(Entity& e, Vec2 d, bool append) {
   e.move.dest = d;
   e.move.repath = 0.f;
   e.move.stuckTimer = 0.f;
-  e.move.path = findPath(e.pos, d);
-  e.move.pathIdx = 0;
+  pathAttackMove(*this, e);
   e.combat.scanTimer = 0.f;
 }
 
@@ -146,8 +159,7 @@ void World::updateAttackMove(Entity& e, float dt) {
       if (findFreeSpotNear(e.move.dest, unitRadius(e.kind), e.id, alt) && dist(alt, e.pos) > 2.f) {
         e.move.dest = alt;
         e.move.attackMoveDest = alt;
-        e.move.path = findPath(e.pos, alt);
-        e.move.pathIdx = 0;
+        pathAttackMove(*this, e);
         e.move.stuckTimer = 0.f;
         return;
       }
@@ -166,8 +178,7 @@ void World::updateAttackMove(Entity& e, float dt) {
         e.move.attackMoveDest = alt;
       }
     }
-    e.move.path = findPath(e.pos, e.move.dest);
-    e.move.pathIdx = 0;
+    pathAttackMove(*this, e);
   }
 }
 
@@ -184,8 +195,7 @@ void World::updateAttack(Entity& e, float dt) {
       e.order = Order::AttackMove;
       e.target = -1;
       e.move.dest = e.move.attackMoveDest;
-      e.move.path = findPath(e.pos, e.move.dest);
-      e.move.pathIdx = 0;
+      pathAttackMove(*this, e);
       e.move.repath = 0.f;
       e.move.stuckTimer = 0.f;
       e.combat.scanTimer = 0.15f;
@@ -203,7 +213,7 @@ void World::updateAttack(Entity& e, float dt) {
     return;
   }
 
-  if (isStructure(*t)) {
+  if (isStructure(*t) && e.combat.autoTarget) {
     e.combat.scanTimer -= dt;
     if (e.combat.scanTimer <= 0.f) {
       e.combat.scanTimer = 0.4f;

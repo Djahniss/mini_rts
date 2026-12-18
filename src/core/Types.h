@@ -18,7 +18,7 @@ inline float dist(Vec2 a, Vec2 b) { return len(a - b); }
 
 // ───────────────────────────── Énumérations ─────────────────────────────
 enum class Res { Food = 0, Wood = 1, Gold = 2, Count = 3 };
-enum class Kind { Worker, Archer, Scout, Warrior, Militia, Hall, Barracks, Depot, Farm, Tower, Mine, Tree };
+enum class Kind { Worker, Archer, Scout, Warrior, Hall, Barracks, Depot, Farm, Mine, Tree, Count };
 enum class Order { None, Move, AttackMove, Attack, Gather, Build, Deconstruct };
 enum class GatherPhase { GoingToNode, Harvesting, Returning };
 enum class ScreenState { MainMenu, Playing, Paused };

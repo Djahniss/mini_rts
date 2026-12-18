@@ -12,28 +12,35 @@ constexpr float TWO_PI = 6.2831853f;
 bool isStationaryUnit(const Entity& u) {
   if (u.order == Order::None) return true;
   if (u.order == Order::Gather && u.gather.phase == GatherPhase::Harvesting) return true;
-  if (u.order == Order::Build && u.move.pathIdx >= u.move.path.size()) return true;
+  if ((u.order == Order::Build || u.order == Order::Deconstruct) &&
+      u.move.pathIdx >= u.move.path.size()) return true;
   if (u.order == Order::Attack && u.move.pathIdx >= u.move.path.size()) return true;
   return false;
 }
 
 bool isWorkingLocked(const Entity& u) {
   return (u.order == Order::Gather && u.gather.phase == GatherPhase::Harvesting) ||
-         (u.order == Order::Build && u.move.pathIdx >= u.move.path.size());
+         ((u.order == Order::Build || u.order == Order::Deconstruct) &&
+          u.move.pathIdx >= u.move.path.size());
 }
 
 bool isEcoTransit(const Entity& u) {
   return u.kind == Kind::Worker &&
-         (u.order == Order::Gather || u.order == Order::Build) &&
+         (u.order == Order::Gather || u.order == Order::Build ||
+          u.order == Order::Deconstruct) &&
          !isStationaryUnit(u);
 }
 
 bool unitsCollide(const Entity& mover, const Entity& other) {
   if (mover.team != other.team) return true;
-  if (mover.kind == Kind::Worker && (mover.order == Order::Gather || mover.order == Order::Build)) {
+  if (mover.kind == Kind::Worker &&
+      (mover.order == Order::Gather || mover.order == Order::Build ||
+       mover.order == Order::Deconstruct)) {
     return false;
   }
-  if (other.kind == Kind::Worker && (other.order == Order::Gather || other.order == Order::Build) &&
+  if (other.kind == Kind::Worker &&
+      (other.order == Order::Gather || other.order == Order::Build ||
+       other.order == Order::Deconstruct) &&
       !isStationaryUnit(other)) {
     return false;
   }
@@ -85,7 +92,8 @@ bool isSpotTaken(const World& w, Vec2 pos, float radius, int ignoreId, float ext
     if (o->order == Order::Move ||
         o->order == Order::AttackMove ||
         (o->order == Order::Gather && o->gather.phase == GatherPhase::GoingToNode) ||
-        (o->order == Order::Build && o->move.pathIdx < o->move.path.size())) {
+        ((o->order == Order::Build || o->order == Order::Deconstruct) &&
+         o->move.pathIdx < o->move.path.size())) {
       Vec2 reserved = !o->move.path.empty() ? o->move.path.back() : o->move.dest;
       Vec2 d = pos - reserved;
       if (d.x * d.x + d.y * d.y < minD2) return true;
@@ -671,7 +679,8 @@ bool World::followPath(Entity& e, float dt) {
 
 void World::pathToEntity(Entity& e, const Entity& t) {
   Vec2 goal = t.pos;
-  if (e.kind == Kind::Worker && (e.order == Order::Build || isResourceNode(t))) {
+  if (e.kind == Kind::Worker &&
+      (e.order == Order::Build || e.order == Order::Deconstruct || isResourceNode(t))) {
     if (!findWorkSpotAround(t, e, goal)) {
       if (isBlockingStructure(t)) {
         e.move.dest = t.pos;
@@ -714,6 +723,21 @@ void World::moveToward(Entity& e, const Entity& t, float dt) {
 }
 
 float World::reachDist(const Entity& u, const Entity& t) const {
+  if (isStructure(u) && isStructure(t)) {
+    int un = stats(u.kind).tiles;
+    int tn = stats(t.kind).tiles;
+    float ux0 = static_cast<float>(u.bld.tx * TILE);
+    float uy0 = static_cast<float>(u.bld.ty * TILE);
+    float ux1 = static_cast<float>((u.bld.tx + un) * TILE);
+    float uy1 = static_cast<float>((u.bld.ty + un) * TILE);
+    float tx0 = static_cast<float>(t.bld.tx * TILE);
+    float ty0 = static_cast<float>(t.bld.ty * TILE);
+    float tx1 = static_cast<float>((t.bld.tx + tn) * TILE);
+    float ty1 = static_cast<float>((t.bld.ty + tn) * TILE);
+    float dx = std::max({0.f, tx0 - ux1, ux0 - tx1});
+    float dy = std::max({0.f, ty0 - uy1, uy0 - ty1});
+    return std::sqrt(dx * dx + dy * dy);
+  }
   if (isStructure(t)) {
     int n = stats(t.kind).tiles;
     float x0 = static_cast<float>(t.bld.tx * TILE);

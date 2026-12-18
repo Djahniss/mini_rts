@@ -98,6 +98,7 @@ struct World {
   void cleanupDead();
   void spawnWorker(Entity& hall);
   int countUnits(int team) const;
+  int countQueuedUnits(int team) const;
   void addPing(Vec2 pos, int r, int g, int b);
   void addProjectile(Vec2 from, Vec2 to, float splashRadius, int r, int g, int b);
   void emitSfx(SfxType type, Vec2 pos = {0.f, 0.f}, int team = -1, bool worldSpace = true);
