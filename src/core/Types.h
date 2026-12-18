@@ -18,8 +18,12 @@ inline float dist(Vec2 a, Vec2 b) { return len(a - b); }
 
 // ───────────────────────────── Énumérations ─────────────────────────────
 enum class Res { Food = 0, Wood = 1, Gold = 2, Count = 3 };
-enum class Kind { Worker, Archer, Scout, Warrior, Hall, Barracks, Depot, Farm, Mine, Tree, Count };
-enum class Order { None, Move, AttackMove, Attack, Gather, Build, Deconstruct };
+enum class Kind {
+  Worker, Archer, Scout, Warrior, Militia, Pikeman, Musketeer, Skirmisher,
+  Hussar, Dragoon, Grenadier, Falconet,
+  Hall, Barracks, Depot, Farm, Mine, Tree, WatchTower, GuardTower, Stable, Foundry, Count
+};
+enum class Order { None, Move, AttackMove, Attack, Gather, Build, Deconstruct, Repair };
 enum class GatherPhase { GoingToNode, Harvesting, Returning };
 enum class ScreenState { MainMenu, Playing, Paused };
 
@@ -29,12 +33,26 @@ struct Cost {
   int gold = 0;
 };
 
+enum class UnitTag : uint32_t {
+  Eco = 1u << 0, HeavyInfantry = 1u << 1, LightInfantry = 1u << 2,
+  HeavyCavalry = 1u << 3, LightCavalry = 1u << 4, Artillery = 1u << 5,
+  Siege = 1u << 6, Building = 1u << 7
+};
+
+struct TagMultipliers {
+  float vsHeavyInf = 1.f, vsLightInf = 1.f, vsHeavyCav = 1.f;
+  float vsLightCav = 1.f, vsArtillery = 1.f, vsBuilding = 1.f;
+};
+
 struct Stats {
   float hp, speed, range, damage, cooldown, sight;  // sight en tuiles, le reste en px / s
-  float splashRadius;                               // > 0 : dégâts de zone (QG)
+  float splashRadius;                               // > 0 : dégâts de zone
   int tiles;                                        // empreinte (0 = unité)
   Cost cost;
   float time;  // entraînement (unité) ou construction pour 1 constructeur
+  float armor = 0.f;
+  uint32_t tags = 0;
+  TagMultipliers multipliers;
 };
 
 struct QueuedOrder {
@@ -83,6 +101,10 @@ struct BuildingState {
   int resAmount = 0;  // bois (Tree) ou or (Mine)
 
   // Démantèlement (ouvriers, 75 %) et autodestruction (Ctrl+D, 0 %)
+  bool built = true;
+  float timeSinceDamaged = 999.f;
+  bool repairing = false;
+  float repairTimer = 0.f;
   bool deconstructing = false;
   float deconstructProgress = 0.f;  // 0 = intact, 1 = démonté
   int deconstructors = 0;
@@ -94,6 +116,8 @@ struct BuildingState {
   int tier = 1;
   bool upgrading = false;
   float upgradeTimer = 0.f;
+  float upgradeDuration = 0.f;
+  Cost upgradeCost;
 };
 
 struct RallyState {

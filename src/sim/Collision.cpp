@@ -712,6 +712,7 @@ void World::moveToward(Entity& e, const Entity& t, float dt) {
   } else if (e.move.repath <= 0.f && !isStructure(t)) {
     e.move.repath = 0.45f;
     pathToEntity(e, t);
+    
   } else if (e.move.stuckTimer > 0.6f) {
     e.move.stuckTimer = 0.f;
     e.move.repath = 0.45f;

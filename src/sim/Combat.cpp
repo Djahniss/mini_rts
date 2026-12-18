@@ -6,6 +6,23 @@ using namespace Balance;
 
 namespace {
 
+float tagMultiplier(const Stats& attacker, uint32_t targetTags) {
+  if (targetTags & uint32_t(UnitTag::HeavyInfantry)) return attacker.multipliers.vsHeavyInf;
+  if (targetTags & uint32_t(UnitTag::LightInfantry)) return attacker.multipliers.vsLightInf;
+  if (targetTags & uint32_t(UnitTag::HeavyCavalry)) return attacker.multipliers.vsHeavyCav;
+  if (targetTags & uint32_t(UnitTag::LightCavalry)) return attacker.multipliers.vsLightCav;
+  if (targetTags & uint32_t(UnitTag::Artillery)) return attacker.multipliers.vsArtillery;
+  if (targetTags & uint32_t(UnitTag::Building)) return attacker.multipliers.vsBuilding;
+  return 1.f;
+}
+
+float effectiveDamage(const Entity& attacker, const Entity& target, int teamTech) {
+  const Stats as = effectiveStats(attacker, teamTech);
+  const Stats ts = effectiveStats(target, teamTech);
+  float base = as.damage * tagMultiplier(as, ts.tags);
+  return std::max(1.f, base - ts.armor);
+}
+
 void pathAttackMove(World& w, Entity& e) {
   bool reached = false;
   e.move.path = w.findPathEx(e.pos, e.move.dest, true, &reached);
@@ -116,6 +133,10 @@ int World::findEnemyInRange(const Entity& attacker, float range) const {
 }
 
 void World::hurt(Entity& t, float dmg) {
+  if (isStructure(t)) {
+    t.bld.timeSinceDamaged = 0.f;
+    t.bld.repairing = false;
+  }
   t.hp -= dmg;
   if (dmg > 0.f) {
     if (t.team == 0) emitSfx(SfxType::UnderAttack, t.pos, 0, true);
@@ -128,7 +149,7 @@ void World::hurt(Entity& t, float dmg) {
 }
 
 void World::updateIdleCombat(Entity& e, float dt) {
-  if (e.kind != Kind::Archer && e.kind != Kind::Warrior) return;
+  if (stats(e.kind).damage <= 0.f) return;
   e.combat.scanTimer -= dt;
   if (e.combat.scanTimer <= 0.f) {
     e.combat.scanTimer = 0.3f;
@@ -240,7 +261,7 @@ void World::updateAttack(Entity& e, float dt) {
     e.move.stuckTimer = 0.f;
     if (e.combat.cooldown <= 0.f) {
       e.combat.cooldown = s.cooldown;
-      hurt(*t, s.damage);
+      hurt(*t, effectiveDamage(e, *t, teamTech[t->team >= 0 && t->team < 2 ? t->team : 0]));
       if (e.kind == Kind::Scout) {
         addProjectile(e.pos, t->pos, 0.f, 215, 225, 240);
       } else if (e.kind == Kind::Warrior) {
@@ -257,7 +278,7 @@ void World::updateAttack(Entity& e, float dt) {
 }
 
 void World::updateStructureDefense(Entity& e, float dt) {
-  const Stats& s = stats(e.kind);
+  const Stats s = effectiveStats(e, teamTech[e.team >= 0 && e.team < 2 ? e.team : 0]);
   if (s.damage <= 0.f) return;
 
   e.combat.cooldown = std::max(0.f, e.combat.cooldown - dt);
@@ -271,7 +292,7 @@ void World::updateStructureDefense(Entity& e, float dt) {
 
   e.combat.cooldown = s.cooldown;
   Vec2 impact = t->pos;
-  hurt(*t, s.damage);
+  hurt(*t, effectiveDamage(e, *t, teamTech[t->team >= 0 && t->team < 2 ? t->team : 0]));
 
   if (s.splashRadius > 0.f) {
     for (int id : unitIds) {
@@ -279,7 +300,7 @@ void World::updateStructureDefense(Entity& e, float dt) {
       Entity* other = get(id);
       if (!other || !other->alive || other->team < 0 || other->team == e.team) continue;
       if (dist(other->pos, impact) <= s.splashRadius) {
-        hurt(*other, s.damage * 0.5f);
+        hurt(*other, effectiveDamage(e, *other, teamTech[other->team >= 0 && other->team < 2 ? other->team : 0]) * 0.5f);
       }
     }
   }

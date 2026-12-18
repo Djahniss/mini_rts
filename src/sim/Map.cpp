@@ -46,9 +46,13 @@ Entity& World::addStructure(Kind k, int team, int tx, int ty, bool complete) {
   if (k == Kind::Farm) {
     e.bld.farmSlots.assign(MAX_FARMERS, -1);
   }
+  e.bld.built = complete;
   if (!complete) {
     e.bld.progress = 0.f;
     e.hp = stats(k).hp * 0.1f;
+  } else {
+    e.bld.progress = 1.f;
+    e.bld.timeSinceDamaged = 999.f;
   }
   stamp(e, true);
   return e;

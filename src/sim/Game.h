@@ -77,6 +77,10 @@ struct World {
   int aiWave = Balance::AI_INITIAL_WAVE;
   AIState ai;
   unsigned int seedOffset = 0;
+  int teamTech[2] = {1, 1};
+  float teamTechTimer[2] = {0.f, 0.f};
+  float teamTechProgress[2] = {0.f, 0.f};
+  bool teamTechResearching[2] = {false, false};
   std::mt19937 rng{1234};
 
   // ── Ressources (Game.cpp) ──
@@ -174,8 +178,15 @@ struct World {
   void updateGather(Entity& e, float dt);
   void updateBuild(Entity& e, float dt);
   void updateDeconstruct(Entity& e, float dt);
+  void updateRepair(Entity& e, float dt);
   bool train(Entity& b);
   bool train(Entity& b, Kind k);
+  bool startTech2(int team);
+  bool cancelTech2(int team);
+  bool startBarracksUpgrade(Entity& b);
+  bool cancelBuildingUpgrade(Entity& b);
+  bool startTowerUpgrade(Entity& b);
+  void orderRepair(Entity& e, int buildingId);
   bool cancelTrain(Entity& b, size_t queueIndex);
   bool cancelBuild(Entity& b);
   bool updateStructureEconomy(Entity& e, float dt);

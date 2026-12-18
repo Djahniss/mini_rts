@@ -124,6 +124,10 @@ void World::reset() {
   aiTimer = 0.f;
   aiWave = AI_INITIAL_WAVE;
   ai = AIState{};
+  teamTech[0] = teamTech[1] = 1;
+  teamTechTimer[0] = teamTechTimer[1] = 0.f;
+  teamTechProgress[0] = teamTechProgress[1] = 0.f;
+  teamTechResearching[0] = teamTechResearching[1] = false;
   rng.seed(1234 + seedOffset++);
   init();
 }
@@ -287,10 +291,22 @@ void World::updateUnit(Entity& e, float dt) {
     case Order::Deconstruct:
       updateDeconstruct(e, dt);
       break;
+    case Order::Repair:
+      updateRepair(e, dt);
+      break;
   }
 }
 
 void World::updateStructure(Entity& e, float dt) {
+  if (e.bld.progress >= 1.f && e.bld.built) {
+    e.bld.timeSinceDamaged = std::min(999.f, e.bld.timeSinceDamaged + dt);
+    if (e.hp < effectiveStats(e, teamTech[e.team >= 0 && e.team < 2 ? e.team : 0]).hp &&
+        e.bld.timeSinceDamaged >= 12.f && !e.bld.deconstructing && !e.bld.upgrading) {
+      float maxHp = effectiveStats(e, teamTech[e.team >= 0 && e.team < 2 ? e.team : 0]).hp;
+      float rate = std::clamp(maxHp * 0.008f, 2.5f, 8.f);
+      e.hp = std::min(maxHp, e.hp + rate * dt);
+    }
+  }
   if (updateStructureEconomy(e, dt)) {
     updateStructureDefense(e, dt);
   }
@@ -314,6 +330,20 @@ void World::update(float dt) {
                     projectiles.end());
 
   if (state == 0) {
+    for (int team=0;team<2;team++) {
+      if (teamTechResearching[team]) {
+        bool hasHall=false;
+        for(int id:buildingIds){Entity* h=get(id);if(h&&h->alive&&h->team==team&&h->kind==Kind::Hall&&h->bld.progress>=1.f){hasHall=true;break;}}
+        if(!hasHall){ teamTechResearching[team]=false; teamTechProgress[team]=0.f; teamTechTimer[team]=0.f; }
+        else {
+          teamTechTimer[team]-=dt; teamTechProgress[team]=std::clamp(1.f-teamTechTimer[team]/30.f,0.f,1.f);
+          if(teamTechTimer[team]<=0.f){teamTechTimer[team]=0.f;teamTechProgress[team]=1.f;teamTechResearching[team]=false;teamTech[team]=2;
+            for(int id:buildingIds){Entity* b=get(id);if(b&&b->alive&&b->team==team&&b->bld.progress>=1.f){Stats es=effectiveStats(*b,2);b->hp=es.hp;}}
+            for(int id:farmIds){Entity* f=get(id);if(f&&f->alive&&f->team==team&&f->bld.progress>=1.f){f->hp=effectiveStats(*f,2).hp;}}
+            emitSfx(SfxType::TechComplete,{0.f,0.f},team,false);}
+        }
+      }
+    }
     syncFarmSlots();
 
     aiTimer -= dt;

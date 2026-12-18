@@ -667,6 +667,18 @@ void command(World& w, const UIState& ui, Vec2 wp, bool append) {
       issueGroupMove(w, walkers, wp, false, false);
       w.addPing(t->pos, 255, 180, 50);
       Audio::play(issuedBuild ? SfxType::OrderBuild : SfxType::OrderMove);
+    } else if (t && t->team == 0 && isOwnedStructure(*t) &&
+               t->bld.progress >= 1.f &&
+               t->hp < effectiveStats(*t, w.teamTech[0]).hp) {
+      bool issuedRepair=false;
+      std::vector<Entity*> walkers;
+      for(auto* u:us){
+        if(u->kind==Kind::Worker){ w.orderRepair(*u,t->id); issuedRepair=true; }
+        else walkers.push_back(u);
+      }
+      issueGroupMove(w,walkers,wp,false,false);
+      w.addPing(t->pos,120,255,120);
+      if(issuedRepair) Audio::play(SfxType::OrderBuild); else Audio::play(SfxType::OrderMove);
     } else if (t && isGatherableFor(*t, 0)) {
       bool issuedGather = false;
       std::vector<Entity*> walkers;
@@ -1113,6 +1125,17 @@ void trainWarriorSelected(World& w, const UIState& ui) {
   else if (barracks > 0) Audio::play(SfxType::Error);
 }
 
+void trainKindSelected(World& w, const UIState& ui, Kind k) {
+  int started=0, producers=0;
+  for(int id:ui.sel) if(Entity* e=w.get(id)) {
+    if(e->team==0 && isProducer(*e) && e->bld.progress>=1.f && !e->bld.deconstructing && !e->bld.selfDestructing) {
+      producers++;
+      if(w.train(*e,k)) started++;
+    }
+  }
+  if(started>0) Audio::play(SfxType::TrainStart); else if(producers>0) Audio::play(SfxType::Error);
+}
+
 void placeAtMouse(World& w, UIState& ui) {
   int n = stats(ui.placeKind).tiles;
   Vec2 wp = ui.s2w(ui.mx, ui.my);
@@ -1398,7 +1421,7 @@ void handleKeyDown(const SDL_KeyboardEvent& kev, World& w, UIState& ui) {
       return;
     }
 
-    if (ctrl && key == SDLK_d) {
+    if (ctrl && sc == SDL_SCANCODE_D) {
       if (hasSelfDestructibleSelected(w, ui)) {
         selfDestructSelectedBuildings(w, ui);
       }
@@ -1425,61 +1448,68 @@ void handleKeyDown(const SDL_KeyboardEvent& kev, World& w, UIState& ui) {
   bool hasCombat = hasCombatSelected(w, ui);
   bool hasWorkers = hasWorkerSelected(w, ui);
 
-  if (!kev.repeat && key == SDLK_f) {
+  if (!kev.repeat && sc == SDL_SCANCODE_F) {
     if (hasCombat) {
-      ui.placing = false;
-      clearRightDrag(ui);
-      ui.attackMoveMode = true;
-      Audio::play(SfxType::UIButton);
-      return;
+      ui.placing = false; clearRightDrag(ui); ui.attackMoveMode = true;
+      Audio::play(SfxType::UIButton); return;
     }
     if (hasWorkers) {
-      ui.attackMoveMode = false;
-      clearRightDrag(ui);
-      ui.placing = true;
-      ui.placeKind = Kind::Farm;
-      Audio::play(SfxType::UIButton);
-      return;
+      ui.attackMoveMode=false; clearRightDrag(ui); ui.placing=true; ui.placeKind=Kind::Farm;
+      Audio::play(SfxType::UIButton); return;
     }
   }
 
   if (hasWorkers) {
-    if (!kev.repeat && key == SDLK_e) {
-      ui.attackMoveMode = false;
-      clearRightDrag(ui);
-      ui.placing = true;
-      ui.placeKind = Kind::Depot;
-      Audio::play(SfxType::UIButton);
-    } else if (!kev.repeat && key == SDLK_b) {
-      ui.attackMoveMode = false;
-      clearRightDrag(ui);
-      ui.placing = true;
-      ui.placeKind = Kind::Barracks;
-      Audio::play(SfxType::UIButton);
-    } else if (!kev.repeat && key == SDLK_h) {
-      ui.attackMoveMode = false;
-      clearRightDrag(ui);
-      ui.placing = true;
-      ui.placeKind = Kind::Hall;
-      Audio::play(SfxType::UIButton);
+    if (!kev.repeat && sc == SDL_SCANCODE_E) { ui.placing=true; ui.placeKind=Kind::Depot; Audio::play(SfxType::UIButton); }
+    else if (!kev.repeat && sc == SDL_SCANCODE_B) { ui.placing=true; ui.placeKind=Kind::Barracks; Audio::play(SfxType::UIButton); }
+    else if (!kev.repeat && sc == SDL_SCANCODE_H) { ui.placing=true; ui.placeKind=Kind::Hall; Audio::play(SfxType::UIButton); }
+    else if (!kev.repeat && sc == SDL_SCANCODE_T) { ui.placing=true; ui.placeKind=Kind::WatchTower; Audio::play(SfxType::UIButton); }
+    else if (!kev.repeat && sc == SDL_SCANCODE_Y && w.teamTech[0]>=2) { ui.placing=true; ui.placeKind=Kind::Stable; Audio::play(SfxType::UIButton); }
+    else if (!kev.repeat && sc == SDL_SCANCODE_N && w.teamTech[0]>=2) { ui.placing=true; ui.placeKind=Kind::Foundry; Audio::play(SfxType::UIButton); }
+  }
+
+  if (!kev.repeat && sc == SDL_SCANCODE_Q && hasProducerSelected(w, ui)) trainSelected(w, ui);
+  if (!kev.repeat && sc == SDL_SCANCODE_E && !hasWorkers) {
+    if (hasHallSelected(w, ui)) trainScoutSelected(w, ui);
+    if (hasBarracksSelected(w, ui)) trainKindSelected(w, ui, w.teamTech[0]>=2 ? Kind::Warrior : Kind::Archer);
+  }
+  if (!kev.repeat && sc == SDL_SCANCODE_C && hasBarracksSelected(w, ui)) trainKindSelected(w,ui,Kind::Militia);
+  if (!kev.repeat && sc == SDL_SCANCODE_V && hasBarracksSelected(w, ui)) trainKindSelected(w,ui,Kind::Pikeman);
+  if (!kev.repeat && sc == SDL_SCANCODE_T && hasBarracksSelected(w, ui) && w.teamTech[0]>=2) trainKindSelected(w,ui,Kind::Musketeer);
+  if (!kev.repeat && sc == SDL_SCANCODE_B && hasBarracksSelected(w, ui) && w.teamTech[0]>=2) trainKindSelected(w,ui,Kind::Skirmisher);
+  if (!kev.repeat && sc == SDL_SCANCODE_Q) {
+    if (ui.sel.size()==1) if(Entity* b=w.get(ui.sel[0])) {
+      if(b->kind==Kind::Stable) trainKindSelected(w,ui,Kind::Hussar);
+      if(b->kind==Kind::Foundry) trainKindSelected(w,ui,Kind::Grenadier);
+    }
+  }
+  if (!kev.repeat && sc == SDL_SCANCODE_E) {
+    if (ui.sel.size()==1) if(Entity* b=w.get(ui.sel[0])) {
+      if(b->kind==Kind::Stable) trainKindSelected(w,ui,Kind::Dragoon);
+      if(b->kind==Kind::Foundry) trainKindSelected(w,ui,Kind::Falconet);
     }
   }
 
-  if (!kev.repeat && key == SDLK_q && hasProducerSelected(w, ui)) {
-    trainSelected(w, ui);
+  if (!kev.repeat && sc == SDL_SCANCODE_G) {
+    if (ui.sel.size()==1) if(Entity* b=w.get(ui.sel[0])) {
+      if(b->kind==Kind::Hall) w.startTech2(b->team);
+      else if(b->kind==Kind::Barracks) w.startBarracksUpgrade(*b);
+      else if(b->kind==Kind::WatchTower) w.startTowerUpgrade(*b);
+    }
   }
 
-  if (!kev.repeat && key == SDLK_e && !hasWorkers) {
-    if (hasHallSelected(w, ui)) trainScoutSelected(w, ui);
-    if (hasBarracksSelected(w, ui)) trainWarriorSelected(w, ui);
+  if (!kev.repeat && sc == SDL_SCANCODE_V && hasWorkers) {
+    // Explicit repair mode: right-click damaged buildings to repair.
   }
 
-  if (!kev.repeat && key == SDLK_r &&
+  if (!kev.repeat && sc == SDL_SCANCODE_R &&
       !hasUnitSelected(w, ui) && hasDeconstructibleSelected(w, ui)) {
     deconstructSelectedBuildings(w, ui);
   }
 
-  if (!kev.repeat && (key == SDLK_x || key == SDLK_DELETE)) {
+  if (!kev.repeat && (sc == SDL_SCANCODE_X || sc == SDL_SCANCODE_DELETE)) {
+    if (ui.sel.size()==1) if(Entity* b=w.get(ui.sel[0])) if(b->bld.upgrading) w.cancelBuildingUpgrade(*b);
+    for(int team=0;team<2;team++) if(team==0 && w.teamTechResearching[team]) w.cancelTech2(team);
     if (hasSelfDestructingSelected(w, ui)) {
       cancelSelfDestructSelectedBuildings(w, ui);
     } else if (hasDeconstructingSelected(w, ui)) {
