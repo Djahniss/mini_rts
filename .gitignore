@@ -1,0 +1,25 @@
+# Builds & objets
+build/
+out/
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.dylib
+*.dll
+*.exe
+
+# CMake / Make / IDE
+CMakeCache.txt
+CMakeFiles/
+cmake-build-*/
+Makefile
+.vs/
+.vscode/
+*.user
+*.suo
+*.vcxproj*
+
+# Dépendances locales (si tu utilises vcpkg / conan en local)
+vcpkg_installed/
