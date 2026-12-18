@@ -1,0 +1,4432 @@
+
+==================== C:\Users\Djahnis\Downloads\mini_rts\src\core\Balance.h ====================
+#pragma once
+
+#include "core/Types.h"
+
+namespace Balance {
+
+// ───────────────────────────── Carte & écran ─────────────────────────────
+constexpr int MAP_W = 64;
+constexpr int MAP_H = 64;
+constexpr int TILE = 32;
+constexpr int SCREEN_W = 1280;
+constexpr int SCREEN_H = 720;
+constexpr int MINI = 2;  // pixels par tuile sur la minimap
+constexpr float CAMERA_SPEED = 520.f;
+
+// ───────────────────────────── Limites & départ ─────────────────────────────
+constexpr int MAX_UNITS = 60;
+constexpr int MAX_TRAIN_QUEUE = 5;
+constexpr int START_FOOD = 200;
+constexpr int START_WOOD = 225;
+constexpr int START_GOLD = 40;
+
+// ───────────────────────────── Construction & démontage ─────────────────────────────
+constexpr float DECONSTRUCT_REFUND_RATE = 0.60f;  // 75 % remboursé au démontage terminé
+constexpr float DECONSTRUCT_TIME_MULT = 0.5f;     // démontage 2x plus rapide que la construction
+constexpr float SELF_DESTRUCT_DELAY = 4.0f;
+
+// ───────────────────────────── Récolte & ressources ─────────────────────────────
+// 5 ressources * 2.05s = 10.25s + ~1.75s aller-retour ≈ 12s -> ~25 res/min
+constexpr int CARRY_CAP = 5;
+constexpr float GATHER_UNIT_TIME = 1.75f;
+constexpr int MAX_FARMERS = 2;
+constexpr int TREE_WOOD = 120;
+constexpr int MINE_GOLD = 1500;
+
+// ───────────────────────────── Collisions physiques & espacement ─────────────────────────────
+constexpr float WORKER_RADIUS = 6.0f;
+constexpr float ARCHER_RADIUS = 7.0f;
+constexpr float SCOUT_RADIUS = 7.5f;
+constexpr float WARRIOR_RADIUS = 7.5f;
+constexpr float MAX_UNIT_RADIUS = SCOUT_RADIUS;
+constexpr float WALL_CLEARANCE_PAD = 1.0f;   // marge lors du lissage A* autour des angles
+constexpr float IDLE_SEPARATION_PAD = 3.0f;  // espacement entre unités immobiles (évite les chevauchements)
+constexpr float RALLY_SPACING_PAD = 10.0f;   // 24 px entre deux archers au ralliement (cercle de sélec = 24 px)
+
+// ───────────────────────────── Paramètres IA ─────────────────────────────
+constexpr float AI_MICRO_INTERVAL = 0.15f;
+constexpr float AI_MACRO_INTERVAL = 0.85f;
+constexpr float AI_THINK_INTERVAL = AI_MICRO_INTERVAL;
+constexpr int AI_INITIAL_WAVE = 6;
+constexpr int AI_MAX_WAVE = 20;
+constexpr int AI_WAVE_STEP = 2;
+
+// ───────────────────────────── Helpers grille ─────────────────────────────
+inline int tileOf(float v) { return static_cast<int>(std::floor(v / TILE)); }
+inline Vec2 tileCenter(int x, int y) { return {(x + 0.5f) * TILE, (y + 0.5f) * TILE}; }
+
+// ───────────────────────────── Statistiques ─────────────────────────────
+inline const Stats& stats(Kind k) {
+  static const Stats T[static_cast<int>(Kind::Count)] = {
+      // hp spd rng dmg cd sight splash tiles cost time armor tags multipliers
+      {40,64,0,0,1.00f,5.0f,0.f,0,{60,0,0},5.0f,0.f,uint32_t(UnitTag::Eco),{}},
+      {65,60,100,9,1.05f,6.5f,0.f,0,{40,45,0},5.5f,0.f,uint32_t(UnitTag::LightInfantry),{1.25f,1.f,1.f,1.3f,1.f,1.f}},
+      {40,115,24,4,1.25f,8.5f,0.f,0,{45,0,0},4.5f,0.f,uint32_t(UnitTag::LightCavalry),{}},
+      {150,74,24,13,0.95f,6.0f,0.f,0,{75,0,45},7.0f,2.f,uint32_t(UnitTag::HeavyInfantry),{1.f,1.25f,1.f,1.f,1.f,1.f}},
+      {85,68,24,7,1.00f,5.5f,0.f,0,{60,0,0},4.5f,0.f,uint32_t(UnitTag::HeavyInfantry),{}},
+      {90,66,26,8,1.05f,5.5f,0.f,0,{45,30,0},5.0f,0.f,uint32_t(UnitTag::HeavyInfantry),{1.f,1.f,2.5f,1.f,1.f,1.6f}},
+      {120,62,90,12,1.15f,6.5f,0.f,0,{65,0,35},6.5f,1.f,uint32_t(UnitTag::HeavyInfantry),{1.f,1.f,1.6f,1.f,1.f,1.f}},
+      {85,62,130,12,1.10f,7.5f,0.f,0,{45,40,25},6.5f,0.f,uint32_t(UnitTag::LightInfantry),{1.75f,1.f,1.f,1.4f,1.f,1.f}},
+      {190,98,26,15,1.05f,7.0f,0.f,0,{90,0,65},8.0f,1.f,uint32_t(UnitTag::HeavyCavalry),{1.f,1.5f,1.f,1.f,2.0f,1.f}},
+      {130,102,95,10,1.15f,7.5f,0.f,0,{70,0,65},7.5f,1.f,uint32_t(UnitTag::LightCavalry),{1.f,1.f,2.2f,1.f,1.6f,1.f}},
+      {145,56,85,12,1.50f,6.5f,24.f,0,{65,0,55},8.0f,2.f,uint32_t(UnitTag::HeavyInfantry)|uint32_t(UnitTag::Siege),{1.f,1.f,1.f,1.f,1.f,2.5f}},
+      {110,44,210,24,3.20f,8.0f,34.f,0,{0,120,110},12.0f,0.f,uint32_t(UnitTag::Artillery)|uint32_t(UnitTag::Siege),{1.8f,1.f,1.f,1.f,1.f,2.6f}},
+      {900,0,220,16,1.5f,8.0f,36.f,3,{0,350,175},25.0f,2.f,uint32_t(UnitTag::Building),{}},
+      {500,0,0,0,1.0f,6.0f,0.f,3,{0,150,0},12.0f,2.f,uint32_t(UnitTag::Building),{}},
+      {300,0,0,0,1.0f,4.5f,0.f,2,{0,75,0},5.0f,2.f,uint32_t(UnitTag::Building),{}},
+      {250,0,0,0,1.0f,3.0f,0.f,2,{0,60,0},6.0f,1.f,uint32_t(UnitTag::Building),{}},
+      {1,0,0,0,1.0f,0.0f,0.f,2,{0,0,0},0.0f,0.f,0,{}},
+      {1,0,0,0,1.0f,0.0f,0.f,1,{0,0,0},0.0f,0.f,0,{}},
+      {350,0,155,10,1.20f,7.5f,0.f,2,{0,100,25},15.0f,2.f,uint32_t(UnitTag::Building),{}},
+      {650,0,190,15,1.05f,8.5f,0.f,2,{0,180,95},14.0f,3.f,uint32_t(UnitTag::Building),{}},
+      {550,0,0,0,1.0f,6.0f,0.f,3,{0,175,50},14.0f,2.f,uint32_t(UnitTag::Building),{}},
+      {600,0,0,0,1.0f,6.0f,0.f,3,{0,200,75},16.0f,3.f,uint32_t(UnitTag::Building),{}},
+  };
+  static_assert(sizeof(T) / sizeof(T[0]) == static_cast<size_t>(Kind::Count),
+                "Balance::stats() desynchronise avec enum class Kind");
+  return T[static_cast<int>(k)];
+}
+
+inline Stats effectiveStats(const Entity& e, int teamTech) {
+  Stats s = stats(e.kind);
+  if (teamTech >= 2) {
+    if (e.kind == Kind::Hall) { s.hp = 1200.f; s.armor = 3.f; s.damage = 20.f; s.sight = 9.f; }
+    if (e.kind == Kind::Farm) { s.hp = 350.f; s.armor = 2.f; }
+    if (e.kind == Kind::Depot) { s.hp = 420.f; s.armor = 3.f; s.sight = 5.5f; }
+  }
+  if (e.bld.tier >= 2) {
+    if (e.kind == Kind::Barracks) { s.hp = 750.f; s.armor = 3.f; }
+    if (e.kind == Kind::GuardTower) { s.hp = 650.f; s.armor = 3.f; s.range = 190.f; s.damage = 15.f; s.cooldown = 1.05f; s.sight = 8.5f; }
+  }
+  return s;
+}
+
+inline float unitRadius(Kind k) {
+  if (k == Kind::Worker) return WORKER_RADIUS;
+  if (k == Kind::Scout) return SCOUT_RADIUS;
+  if (k == Kind::Warrior || k == Kind::Hussar || k == Kind::Dragoon) return SCOUT_RADIUS;
+  return ARCHER_RADIUS;
+}
+
+// ───────────────────────────── Prédicats d'entités ─────────────────────────────
+inline bool isStructure(const Entity& e) { return stats(e.kind).tiles > 0; }
+inline bool isBlockingStructure(const Entity& e) { return isStructure(e) && e.kind != Kind::Farm; }
+inline bool isProducer(const Entity& e) { return e.kind == Kind::Hall || e.kind == Kind::Barracks || e.kind == Kind::Stable || e.kind == Kind::Foundry; }
+inline bool isDropOff(const Entity& e) {
+  return (e.kind == Kind::Hall || e.kind == Kind::Depot) &&
+         e.bld.progress >= 1.f && !e.bld.deconstructing;
+}
+inline bool isResourceNode(const Entity& e) { return e.kind == Kind::Mine || e.kind == Kind::Tree; }
+inline bool isOwnedStructure(const Entity& e) { return isStructure(e) && e.team >= 0; }
+
+inline Res resourceOf(Kind k) {
+  if (k == Kind::Farm) return Res::Food;
+  if (k == Kind::Tree) return Res::Wood;
+  return Res::Gold;
+}
+
+inline bool isGatherableFor(const Entity& e, int team) {
+  if (e.kind == Kind::Tree && e.bld.resAmount > 0) return true;
+  if (e.kind == Kind::Mine && e.bld.resAmount > 0) return true;
+  if (e.kind == Kind::Farm && e.team == team && e.bld.progress >= 1.f && !e.bld.deconstructing) return true;
+  return false;
+}
+
+}  // namespace Balance
+
+==================== C:\Users\Djahnis\Downloads\mini_rts\src\core\Types.h ====================
+#pragma once
+
+#include <cmath>
+#include <cstdint>
+#include <vector>
+
+// ───────────────────────────── Maths ─────────────────────────────
+struct Vec2 {
+  float x = 0.f;
+  float y = 0.f;
+};
+
+inline Vec2 operator+(Vec2 a, Vec2 b) { return {a.x + b.x, a.y + b.y}; }
+inline Vec2 operator-(Vec2 a, Vec2 b) { return {a.x - b.x, a.y - b.y}; }
+inline Vec2 operator*(Vec2 a, float s) { return {a.x * s, a.y * s}; }
+inline float len(Vec2 a) { return std::sqrt(a.x * a.x + a.y * a.y); }
+inline float dist(Vec2 a, Vec2 b) { return len(a - b); }
+
+// ───────────────────────────── Énumérations ─────────────────────────────
+enum class Res { Food = 0, Wood = 1, Gold = 2, Count = 3 };
+enum class Kind {
+  Worker, Archer, Scout, Warrior, Militia, Pikeman, Musketeer, Skirmisher,
+  Hussar, Dragoon, Grenadier, Falconet,
+  Hall, Barracks, Depot, Farm, Mine, Tree, WatchTower, GuardTower, Stable, Foundry, Count
+};
+enum class Order { None, Move, AttackMove, Attack, Gather, Build, Deconstruct, Repair };
+enum class GatherPhase { GoingToNode, Harvesting, Returning };
+enum class ScreenState { MainMenu, Playing, Paused };
+
+struct Cost {
+  int food = 0;
+  int wood = 0;
+  int gold = 0;
+};
+
+enum class UnitTag : uint32_t {
+  Eco = 1u << 0, HeavyInfantry = 1u << 1, LightInfantry = 1u << 2,
+  HeavyCavalry = 1u << 3, LightCavalry = 1u << 4, Artillery = 1u << 5,
+  Siege = 1u << 6, Building = 1u << 7
+};
+
+struct TagMultipliers {
+  float vsHeavyInf = 1.f, vsLightInf = 1.f, vsHeavyCav = 1.f;
+  float vsLightCav = 1.f, vsArtillery = 1.f, vsBuilding = 1.f;
+};
+
+struct Stats {
+  float hp, speed, range, damage, cooldown, sight;  // sight en tuiles, le reste en px / s
+  float splashRadius;                               // > 0 : dégâts de zone
+  int tiles;                                        // empreinte (0 = unité)
+  Cost cost;
+  float time;  // entraînement (unité) ou construction pour 1 constructeur
+  float armor = 0.f;
+  uint32_t tags = 0;
+  TagMultipliers multipliers;
+};
+
+struct QueuedOrder {
+  Order type = Order::Move;  // Order::Move ou Order::AttackMove
+  Vec2 dest;
+};
+
+// ───────────────────────────── Sous-états d'entité ─────────────────────────────
+struct MoveState {
+  Vec2 dest;
+  std::vector<Vec2> path;
+  size_t pathIdx = 0;
+  float repath = 0.f;
+  float stuckTimer = 0.f;
+  int8_t avoidSide = 0;            // côté persistant de contournement (-1 gauche, +1 droite, 0 aucun)
+  float avoidTimer = 0.f;          // durée de maintien du côté choisi
+  bool attackMove = false;         // vrai si l'unité doit reprendre sa marche après combat
+  Vec2 attackMoveDest;             // cible finale du Fight-Déplacement en cours
+  std::vector<QueuedOrder> queue;  // ordres Shift+clic en attente
+};
+
+struct GatherState {
+  Res carriedType = Res::Wood;
+  int carried = 0;
+  GatherPhase phase = GatherPhase::GoingToNode;
+  float timer = 0.f;
+};
+
+struct CombatState {
+  float cooldown = 0.f;
+  float scanTimer = 0.f;
+  bool autoTarget = false;
+};
+
+struct BuildingState {
+  int tx = 0;
+  int ty = 0;
+  float progress = 1.f;  // 1 = terminé
+  int builders = 0;
+  int displayBuilders = 0;
+  int farmers = 0;
+  int displayFarmers = 0;
+  std::vector<int> farmSlots;  // alloué à Balance::MAX_FARMERS pour les fermes
+  std::vector<Kind> queue;
+  float trainTimer = 0.f;
+  int resAmount = 0;  // bois (Tree) ou or (Mine)
+
+  // Démantèlement (ouvriers, 75 %) et autodestruction (Ctrl+D, 0 %)
+  bool built = true;
+  float timeSinceDamaged = 999.f;
+  bool repairing = false;
+  float repairTimer = 0.f;
+  float repairCostFrac[3] = {0.f, 0.f, 0.f};
+  bool deconstructing = false;
+  float deconstructProgress = 0.f;  // 0 = intact, 1 = démonté
+  int deconstructors = 0;
+  int displayDeconstructors = 0;
+  bool selfDestructing = false;
+  float selfDestructTimer = 0.f;
+
+  // Amélioration de bâtiment T1 -> T2
+  int tier = 1;
+  bool upgrading = false;
+  float upgradeTimer = 0.f;
+  float upgradeDuration = 0.f;
+  Cost upgradeCost;
+};
+
+struct RallyState {
+  bool active = false;
+  Vec2 pos;
+  int targetId = -1;
+};
+
+struct Entity {
+  int id = 0;
+  Kind kind = Kind::Worker;
+  int team = 0;  // 0 = joueur, 1 = IA, -1 = neutre
+  Vec2 pos;
+  float hp = 1.f;
+  bool alive = true;
+
+  Order order = Order::None;
+  int target = -1;
+  float actionAnim = 0.f;
+
+  MoveState move;
+  GatherState gather;
+  CombatState combat;
+  BuildingState bld;
+  RallyState rally;
+};
+
+// ───────────────────────────── Effets visuels ─────────────────────────────
+struct ClickPing {
+  Vec2 pos;
+  float timer = 0.f;
+  float duration = 0.45f;
+  int r = 80, g = 255, b = 80;
+};
+
+struct ProjectileFX {
+  Vec2 from, to;
+  float timer = 0.f;
+  float duration = 0.22f;
+  float splashRadius = 0.f;
+  int r = 255, g = 240, b = 180;
+};
+
+// ───────────────────────────── Événements audio ─────────────────────────────
+enum class SfxType {
+  UIButton,
+  Select,
+  PauseToggle,
+  GroupAssign,
+  GroupClear,
+  IdleWorker,
+  Error,
+  OrderMove,
+  OrderAttackMove,
+  OrderAttack,
+  OrderGather,
+  OrderBuild,
+  OrderRally,
+  PlaceBuilding,
+  BuildComplete,
+  TrainStart,
+  TrainCancel,
+  UnitReadyWorker,
+  UnitReadyArcher,
+  UnitReadyScout,
+  UnitReadyWarrior,
+  UnitReadyMilitia,
+  GatherTick,
+  ArrowShot,
+  MeleeHit,
+  TowerShot,
+  HallCannon,
+  UpgradeStart,
+  TechComplete,
+  UnderAttack,
+  Victory,
+  Defeat,
+  Count,
+};
+
+struct SfxEvent {
+  SfxType type = SfxType::UIButton;
+  Vec2 pos;
+  int team = -1;
+  bool worldSpace = true;
+};
+
+==================== C:\Users\Djahnis\Downloads\mini_rts\src\main.cpp ====================
+#include "ui/Audio.h"
+#include "ui/Renderer.h"
+
+#include <SDL.h>
+#include <algorithm>
+#include <cstdint>
+
+int main(int, char**) {
+  if (SDL_Init(SDL_INIT_VIDEO) != 0) return 1;
+
+  SDL_Window* win = SDL_CreateWindow(
+      "MINI RTS",
+      SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+      Balance::SCREEN_W, Balance::SCREEN_H,
+      SDL_WINDOW_SHOWN | SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_FULLSCREEN_DESKTOP);
+  if (!win) {
+    SDL_Quit();
+    return 1;
+  }
+
+  SDL_Renderer* ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+  if (!ren) ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED);
+  if (!ren) {
+    SDL_DestroyWindow(win);
+    SDL_Quit();
+    return 1;
+  }
+  if (SDL_RenderSetLogicalSize(ren, Balance::SCREEN_W, Balance::SCREEN_H) != 0) {
+    SDL_LogError(SDL_LOG_CATEGORY_RENDER, "Unable to set renderer logical size: %s", SDL_GetError());
+    SDL_DestroyRenderer(ren);
+    SDL_DestroyWindow(win);
+    SDL_Quit();
+    return 1;
+  }
+
+  Audio::init();
+
+  World world;
+  UIState ui;
+  ui.fullscreen = true;
+  ui.windowedBoundsSaved = true;
+  ui.windowedX = SDL_WINDOWPOS_CENTERED;
+  ui.windowedY = SDL_WINDOWPOS_CENTERED;
+  ui.windowedW = Balance::SCREEN_W;
+  ui.windowedH = Balance::SCREEN_H;
+  world.reset();
+  Input::resetForNewGame(world, ui);
+
+  bool running = true;
+  uint64_t last = SDL_GetPerformanceCounter();
+  const double freq = static_cast<double>(SDL_GetPerformanceFrequency());
+
+  while (running) {
+    uint64_t now = SDL_GetPerformanceCounter();
+    float dt = static_cast<float>(static_cast<double>(now - last) / freq);
+    last = now;
+    dt = std::min(dt, 0.05f);
+
+    SDL_Event ev;
+    while (SDL_PollEvent(&ev)) {
+      if (ev.type == SDL_QUIT) {
+        running = false;
+      } else if (ev.type == SDL_KEYDOWN) {
+        Input::handleKeyDown(ev.key, world, ui);
+      } else if (ev.type == SDL_MOUSEBUTTONDOWN) {
+        Input::handleMouseDown(ev.button, world, ui, win, running);
+      } else if (ev.type == SDL_MOUSEBUTTONUP) {
+        Input::handleMouseUp(ev.button, world, ui);
+      } else if (ev.type == SDL_MOUSEMOTION) {
+        Input::handleMouseMotion(ev.motion.x, ev.motion.y, ui);
+      } else if (ev.type == SDL_MOUSEWHEEL) {
+        Input::handleMouseWheel(ev.wheel, ui);
+      }
+    }
+
+    Input::updateCamera(ui, dt);
+    if (ui.screen == ScreenState::Playing) {
+      world.update(dt);
+      Input::pruneSelection(world, ui);
+    }
+
+    Audio::flushWorld(world, ui.cam, ui.zoom, ui.screen == ScreenState::Paused);
+
+    Renderer::render(ren, world, ui);
+    SDL_RenderPresent(ren);
+  }
+
+  Audio::shutdown();
+  SDL_DestroyRenderer(ren);
+  SDL_DestroyWindow(win);
+  SDL_Quit();
+  return 0;
+}
+
+==================== C:\Users\Djahnis\Downloads\mini_rts\src\sim\AI.cpp ====================
+#include "sim/Game.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <unordered_map>
+#include <vector>
+
+using namespace Balance;
+
+namespace {
+
+constexpr int AI_TEAM = 1;
+constexpr int PLAYER_TEAM = 0;
+
+bool isCombatUnit(const Entity& e) {
+  if(e.kind==Kind::Scout||e.kind==Kind::Worker||isStructure(e))return false;
+  return stats(e.kind).damage>0.f;
+}
+
+float unitPower(const Entity& e) {
+  if(isStructure(e)||stats(e.kind).damage<=0.f)return 0.f;
+  float maxHp=stats(e.kind).hp;
+  float ratio=maxHp>0.f?e.hp/maxHp:0.f;
+  ratio=std::clamp(ratio,0.f,1.f);
+  float hpPart=0.45f+0.55f*ratio;
+  if(e.kind==Kind::Falconet)return 1.80f*hpPart;
+  if(e.kind==Kind::Grenadier)return 1.35f*hpPart;
+  if(e.kind==Kind::Hussar||e.kind==Kind::Dragoon)return 1.30f*hpPart;
+  if(e.kind==Kind::Warrior||e.kind==Kind::Musketeer)return 1.45f*hpPart;
+  if(e.kind==Kind::Skirmisher)return 1.25f*hpPart;
+  if(e.kind==Kind::Pikeman||e.kind==Kind::Militia)return 1.05f*hpPart;
+  if(e.kind==Kind::Archer)return 1.20f*hpPart;
+  if(e.kind==Kind::Scout)return 0.20f;
+  return 0.9f*hpPart;
+}
+
+Vec2 normalizeOr(Vec2 v, Vec2 fallback) {
+  float l = len(v);
+  if (l < 0.001f) return fallback;
+  return v * (1.f / l);
+}
+
+Vec2 clampToMap(Vec2 p) {
+  const float pad = TILE * 1.5f;
+  return {
+      std::clamp(p.x, pad, static_cast<float>(MAP_W * TILE) - pad),
+      std::clamp(p.y, pad, static_cast<float>(MAP_H * TILE) - pad),
+  };
+}
+
+Vec2 pickSafePoint(const World& w, Vec2 from, Vec2 dir, float step, Vec2 fallback) {
+  Vec2 d = normalizeOr(dir, {-0.707f, -0.707f});
+  const float angles[7] = {0.f, 0.785f, -0.785f, 1.57f, -1.57f, 2.356f, -2.356f};
+  for (float ang : angles) {
+    float cs = std::cos(ang);
+    float sn = std::sin(ang);
+    Vec2 rd{d.x * cs - d.y * sn, d.x * sn + d.y * cs};
+    Vec2 cand = clampToMap(from + rd * step);
+    if (!w.isBlocked(tileOf(cand.x), tileOf(cand.y))) return cand;
+  }
+  return clampToMap(fallback);
+}
+
+void issueMoveSmart(World& w, Entity& e, Vec2 dst) {
+  if (e.order == Order::Move && dist(e.move.dest, dst) <= 22.f) return;
+  w.orderMove(e, dst);
+}
+
+void issueAttackSmart(World& w, Entity& e, int targetId, bool aut) {
+  if (e.order == Order::Attack && e.target == targetId) return;
+  w.orderAttack(e, targetId, aut);
+}
+
+void issueAttackMoveSmart(World& w, Entity& e, Vec2 dst) {
+  if (e.order == Order::AttackMove && dist(e.move.dest, dst) <= 32.f) return;
+  w.orderAttackMove(e, dst);
+}
+
+// Vérifie si une position est visible par une unité ou un bâtiment IA (sans maphack).
+bool isVisibleToAI(const World& w, const std::vector<const Entity*>& aiEntities, Vec2 pos) {
+  for (const Entity* f : aiEntities) {
+    float r = effectiveStats(*f, w.teamTech[f->team >= 0 && f->team < 2 ? f->team : 0]).sight * TILE;
+    if (dist(f->pos, pos) <= r) return true;
+  }
+  if (w.ai.alertTimer > 0.f && dist(pos, w.ai.lastAlertPos) <= TILE * 5.0f) return true;
+  return false;
+}
+
+bool isInsideHallDefense(const World& w, Vec2 pos, float extraPad = 0.f) {
+  float hallRange = stats(Kind::Hall).range + stats(Kind::Hall).tiles * TILE * 0.5f + extraPad;
+  for (int id : w.buildingIds) {
+    const Entity* b = w.get(id);
+    if (b && b->alive && b->team == AI_TEAM && b->kind == Kind::Hall && b->bld.progress >= 1.f) {
+      if (dist(pos, b->pos) <= hallRange) return true;
+    }
+  }
+  return false;
+}
+
+bool isNearEnemyHallCannon(const std::vector<const Entity*>& visibleEnemyBlds, Vec2 pos, float extraPad = 0.f) {
+  float hallRange = stats(Kind::Hall).range + stats(Kind::Hall).tiles * TILE * 0.5f + extraPad;
+  for (const Entity* eb : visibleEnemyBlds) {
+    if (eb->kind == Kind::Hall && dist(pos, eb->pos) <= hallRange) return true;
+  }
+  return false;
+}
+
+struct IntelSnapshot {
+  std::vector<const Entity*> myUnits;
+  std::vector<const Entity*> myCombat;
+  std::vector<const Entity*> myWorkers;
+  std::vector<const Entity*> myScouts;
+  std::vector<const Entity*> myBuildings;
+  std::vector<const Entity*> myHalls;
+  std::vector<const Entity*> myBarracks;
+  std::vector<const Entity*> myFarms;
+  std::vector<const Entity*> myDepots;
+  std::vector<const Entity*> unfinished;
+  std::vector<const Entity*> allFriendly;
+
+  std::vector<const Entity*> visEnemyUnits;
+  std::vector<const Entity*> visEnemyCombat;
+  std::vector<const Entity*> visEnemyWorkers;
+  std::vector<const Entity*> visEnemyBlds;
+  std::vector<const Entity*> homeThreats;
+
+  float myPower = 0.f;
+  float visEnemyPower = 0.f;
+  float homeThreatPower = 0.f;
+  Entity* primaryHall = nullptr;
+};
+
+void initScoutWaypoints(World& w) {
+  if (!w.ai.scoutWaypoints.empty()) return;
+  // Base probable du joueur en premier, puis couloirs et mines centrales/expos.
+  w.ai.scoutWaypoints.push_back(tileCenter(7, 7));
+  w.ai.scoutWaypoints.push_back(tileCenter(31, 31));
+  w.ai.scoutWaypoints.push_back(tileCenter(34, 11));
+  w.ai.scoutWaypoints.push_back(tileCenter(11, 34));
+  for (int id : w.mineIds) {
+    if (const Entity* m = w.get(id)) {
+      if (m->alive && dist(m->pos, w.ai.homePos) > TILE * 14.f) {
+        w.ai.scoutWaypoints.push_back(m->pos);
+      }
+    }
+  }
+}
+
+IntelSnapshot gatherIntel(World& w) {
+  IntelSnapshot s;
+  initScoutWaypoints(w);
+
+  for (int id : w.unitIds) {
+    const Entity* e = w.get(id);
+    if (!e || !e->alive || e->team != AI_TEAM) continue;
+    s.myUnits.push_back(e);
+    s.allFriendly.push_back(e);
+    if (e->kind == Kind::Worker) s.myWorkers.push_back(e);
+    else if (e->kind == Kind::Scout) s.myScouts.push_back(e);
+    else if (isCombatUnit(*e)) {
+      s.myCombat.push_back(e);
+      s.myPower += unitPower(*e);
+    }
+  }
+
+  for (int id : w.buildingIds) {
+    const Entity* e = w.get(id);
+    if (!e || !e->alive || e->team != AI_TEAM) continue;
+    s.myBuildings.push_back(e);
+    s.allFriendly.push_back(e);
+    if (e->kind == Kind::Hall) {
+      s.myHalls.push_back(e);
+      if (!s.primaryHall && e->bld.progress >= 1.f) s.primaryHall = w.get(id);
+    } else if (e->kind == Kind::Barracks) {
+      s.myBarracks.push_back(e);
+    } else if (e->kind == Kind::Depot) {
+      s.myDepots.push_back(e);
+    }
+    if (e->bld.progress < 1.f) s.unfinished.push_back(e);
+  }
+  if (!s.primaryHall && !s.myHalls.empty()) {
+    s.primaryHall = w.get(s.myHalls.front()->id);
+  }
+
+  for (int id : w.farmIds) {
+    const Entity* e = w.get(id);
+    if (!e || !e->alive || e->team != AI_TEAM) continue;
+    s.myFarms.push_back(e);
+    s.allFriendly.push_back(e);
+    if (e->bld.progress < 1.f) s.unfinished.push_back(e);
+  }
+
+  if (s.primaryHall) w.ai.homePos = s.primaryHall->pos;
+
+  // Direction du ralliement face à la base ennemie connue, dans la portée du canon du QG.
+  Vec2 toEnemy = normalizeOr(w.ai.knownEnemyBase - w.ai.homePos, {-0.707f, -0.707f});
+  w.ai.rallyPos = clampToMap(w.ai.homePos + toEnemy * (TILE * 5.2f));
+
+  // Vision équitable sur les unités ennemies
+  int workers = 0, archers = 0, warriors = 0, scouts = 0;
+  for (int id : w.unitIds) {
+    const Entity* e = w.get(id);
+    if (!e || !e->alive || e->team != PLAYER_TEAM) continue;
+    if (!isVisibleToAI(w, s.allFriendly, e->pos)) continue;
+
+    s.visEnemyUnits.push_back(e);
+    if (e->kind == Kind::Worker) { s.visEnemyWorkers.push_back(e); workers++; }
+    else if (e->kind == Kind::Scout) { scouts++; }
+    else if (isCombatUnit(*e)) {
+      s.visEnemyCombat.push_back(e);
+      s.visEnemyPower += unitPower(*e);
+      if (e->kind == Kind::Archer) archers++;
+      else if (e->kind == Kind::Warrior) warriors++;
+    }
+
+    // Menace autour de la base ou des structures IA
+    bool nearBase = dist(e->pos, w.ai.homePos) <= TILE * 18.f;
+    if (!nearBase) {
+      for (const Entity* fb : s.myBuildings) {
+        if (dist(e->pos, fb->pos) <= TILE * 13.f) { nearBase = true; break; }
+      }
+    }
+    if (!nearBase) {
+      for (const Entity* ff : s.myFarms) {
+        if (dist(e->pos, ff->pos) <= TILE * 10.f) { nearBase = true; break; }
+      }
+    }
+    if (nearBase && isCombatUnit(*e)) {
+      s.homeThreats.push_back(e);
+      s.homeThreatPower += unitPower(*e);
+    }
+  }
+
+  // Lissage des estimations de composition ennemie (ne tombe pas à 0 dès qu'on perd la vue)
+  w.ai.seenEnemyWorkers = std::max(workers, w.ai.seenEnemyWorkers);
+  if (archers > 0) w.ai.seenEnemyArchers = archers;
+  if (warriors > 0) w.ai.seenEnemyWarriors = warriors;
+  w.ai.seenEnemyScouts = scouts;
+
+  // Bâtiments ennemis visibles & mémoire des emplacements découverts
+  auto scanEnemyBlds = [&](const std::vector<int>& ids) {
+    for (int id : ids) {
+      const Entity* e = w.get(id);
+      if (!e || !e->alive || e->team != PLAYER_TEAM) continue;
+      if (!isVisibleToAI(w, s.allFriendly, e->pos)) continue;
+      s.visEnemyBlds.push_back(e);
+      if (e->kind == Kind::Hall) {
+        w.ai.knownEnemyBase = e->pos;
+        w.ai.enemyBaseFound = true;
+      }
+      bool known = false;
+      for (Vec2& p : w.ai.lastKnownEnemyBlds) {
+        if (dist(p, e->pos) <= TILE * 1.8f) {
+          p = e->pos;
+          known = true;
+          break;
+        }
+      }
+      if (!known) w.ai.lastKnownEnemyBlds.push_back(e->pos);
+    }
+  };
+  scanEnemyBlds(w.buildingIds);
+  scanEnemyBlds(w.farmIds);
+
+  // Nettoyer les bâtiments mémorisés que l'on voit maintenant détruits
+  w.ai.lastKnownEnemyBlds.erase(
+      std::remove_if(w.ai.lastKnownEnemyBlds.begin(), w.ai.lastKnownEnemyBlds.end(),
+                     [&](Vec2 p) {
+                       bool seenSpot = false;
+                       for (const Entity* f : s.allFriendly) {
+                         if (dist(f->pos, p) <= stats(f->kind).sight * TILE * 0.85f) {
+                           seenSpot = true;
+                           break;
+                         }
+                       }
+                       if (!seenSpot) return false;
+                       for (const Entity* eb : s.visEnemyBlds) {
+                         if (dist(eb->pos, p) <= TILE * 2.2f) return false;
+                       }
+                       return true;
+                     }),
+      w.ai.lastKnownEnemyBlds.end());
+
+  if (!s.homeThreats.empty() && w.ai.gameTime < 120.f) {
+    w.ai.rushDetected = true;
+  }
+  return s;
+}
+
+bool isEnemyNearPoint(const IntelSnapshot& intel, Vec2 p, float radius) {
+  for (const Entity* e : intel.visEnemyCombat) {
+    if (dist(e->pos, p) <= radius) return true;
+  }
+  return false;
+}
+
+const Entity* closestEntity(const std::vector<const Entity*>& list, Vec2 p, float maxDist = 1e9f) {
+  const Entity* best = nullptr;
+  float bd = maxDist;
+  for (const Entity* e : list) {
+    float d = dist(e->pos, p);
+    if (d < bd) { bd = d; best = e; }
+  }
+  return best;
+}
+
+// ───────────────────────────── Placement & Construction ─────────────────────────────
+Entity* placeNearDir(World& w, Kind k, int cx, int cy, Vec2 biasDir, int rMin, int rMax,
+                     bool requireHallCover = false) {
+  int bestX = -1, bestY = -1;
+  float bestScore = 1e9f;
+  Vec2 bDir = normalizeOr(biasDir, {0.f, 0.f});
+  int n = stats(k).tiles;
+  float hallRange = stats(Kind::Hall).range + stats(Kind::Hall).tiles * TILE * 0.5f - TILE * 0.5f;
+
+  for (int r = rMin; r <= rMax; r++) {
+    for (int dy = -r; dy <= r; dy++) {
+      for (int dx = -r; dx <= r; dx++) {
+        if (std::max(std::abs(dx), std::abs(dy)) != r) continue;
+        int tx = cx + dx;
+        int ty = cy + dy;
+        if (!w.canPlace(k, tx, ty, AI_TEAM)) continue;
+        Vec2 center{(tx + n * 0.5f) * TILE, (ty + n * 0.5f) * TILE};
+        if (requireHallCover && dist(center, w.ai.homePos) > hallRange) continue;
+        Vec2 off = normalizeOr(center - tileCenter(cx, cy), {0.f, 0.f});
+        float align = off.x * bDir.x + off.y * bDir.y;
+        float score = static_cast<float>(r) * 1.4f - align * 2.2f;
+        if (score < bestScore) {
+          bestScore = score;
+          bestX = tx;
+          bestY = ty;
+        }
+      }
+    }
+  }
+  if (bestX >= 0) return w.tryPlace(AI_TEAM, k, bestX, bestY);
+  return nullptr;
+}
+
+void assignBuildersSafe(World& w, const IntelSnapshot& intel, Entity* b, int targetCount) {
+  if (!b || !b->alive || b->bld.progress >= 1.f) return;
+  if (isEnemyNearPoint(intel, b->pos, TILE * 6.5f) && !isInsideHallDefense(w, b->pos)) return;
+
+  int assigned = 0;
+  for (const Entity* cw : intel.myWorkers) {
+    if (cw->order == Order::Build && cw->target == b->id) assigned++;
+  }
+  if (assigned >= targetCount) return;
+
+  // Priorité : ouvriers inactifs, puis bûcherons, puis mineurs/fermiers non évacués
+  struct Cand { int id; int prio; float d; };
+  std::vector<Cand> cands;
+  for (const Entity* cw : intel.myWorkers) {
+    if (cw->order == Order::Build) continue;
+    auto it = w.ai.workerSafeTimer.find(cw->id);
+    if (it != w.ai.workerSafeTimer.end() && it->second > 0.f) continue;
+    int prio = 3;
+    if (cw->order == Order::None) prio = 0;
+    else if (cw->order == Order::Gather && cw->gather.carriedType == Res::Wood) prio = 1;
+    else if (cw->order == Order::Gather && cw->gather.carriedType == Res::Gold) prio = 2;
+    cands.push_back({cw->id, prio, dist(cw->pos, b->pos)});
+  }
+  std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& c) {
+    if (a.prio != c.prio) return a.prio < c.prio;
+    return a.d < c.d;
+  });
+
+  for (const Cand& c : cands) {
+    if (assigned >= targetCount) break;
+    if (Entity* u = w.get(c.id)) {
+      w.orderBuild(*u, b->id);
+      assigned++;
+    }
+  }
+}
+
+void updateRallyPoints(World& w, const IntelSnapshot& intel) {
+  Vec2 rally = w.ai.rallyPos;
+  if (!intel.homeThreats.empty() && intel.primaryHall) {
+    // Se regrouper entre le QG et la menace (ou côté opposé si trop faible)
+    const Entity* th = closestEntity(intel.homeThreats, intel.primaryHall->pos);
+    Vec2 dir = normalizeOr(th->pos - intel.primaryHall->pos, {-0.707f, -0.707f});
+    if (intel.myPower < intel.homeThreatPower * 0.9f) {
+      rally = clampToMap(intel.primaryHall->pos - dir * (TILE * 2.8f));
+    } else {
+      rally = clampToMap(intel.primaryHall->pos + dir * (TILE * 3.8f));
+    }
+  }
+
+  for (const Entity* cb : intel.myBarracks) {
+    if (cb->bld.progress < 1.f) continue;
+    if (Entity* b = w.get(cb->id)) {
+      if (!b->rally.active || dist(b->rally.pos, rally) > TILE * 1.2f) w.setRallyPoint(*b, rally, nullptr);
+    }
+  }
+  for(int id:w.buildingIds){
+    Entity* b=w.get(id);
+    if(!b||!b->alive||b->team!=AI_TEAM||b->bld.progress<1.f)continue;
+    if(b->kind==Kind::Stable||b->kind==Kind::Foundry){
+      if(!b->rally.active||dist(b->rally.pos,rally)>TILE*1.2f)w.setRallyPoint(*b,rally,nullptr);
+    }
+  }
+}
+
+// ───────────────────────────── Macro (Économie & Production) ─────────────────────────────
+void runMacro(World& w, const IntelSnapshot& intel) {
+  const int workers = static_cast<int>(intel.myWorkers.size());
+  const int archers = [&]() {
+    int c = 0;
+    for (const Entity* u : intel.myCombat) if (u->kind == Kind::Archer) c++;
+    return c;
+  }();
+  const int warriors = static_cast<int>(intel.myCombat.size()) - archers;
+  const int scouts = static_cast<int>(intel.myScouts.size());
+  const int halls = static_cast<int>(intel.myHalls.size());
+  const int barracks = static_cast<int>(intel.myBarracks.size());
+  const int farms = static_cast<int>(intel.myFarms.size());
+  int depots = static_cast<int>(intel.myDepots.size());
+  const int unfinishedFarms = [&]() {
+    int c = 0;
+    for (const Entity* f : intel.myFarms) if (f->bld.progress < 1.f) c++;
+    return c;
+  }();
+  const int completedFarms = farms - unfinishedFarms;
+
+  int onFood = 0, onWood = 0, onGold = 0;
+  for (const Entity* cw : intel.myWorkers) {
+    if (cw->order == Order::Gather) {
+      if (cw->gather.carriedType == Res::Food) onFood++;
+      else if (cw->gather.carriedType == Res::Wood) onWood++;
+      else if (cw->gather.carriedType == Res::Gold) onGold++;
+    }
+  }
+
+  // Compter les unités en file d'attente pour ne pas sur-produire
+  int queuedWorkers = 0, queuedArchers = 0, queuedWarriors = 0, queuedScouts = 0;
+  for (const Entity* hb : intel.myHalls) {
+    for (Kind k : hb->bld.queue) {
+      if (k == Kind::Worker) queuedWorkers++;
+      else if (k == Kind::Scout) queuedScouts++;
+    }
+  }
+  for (const Entity* bb : intel.myBarracks) {
+    for (Kind k : bb->bld.queue) {
+      if (k == Kind::Archer) queuedArchers++;
+      else if (k == Kind::Warrior || k == Kind::Militia || k == Kind::Pikeman ||
+               k == Kind::Musketeer || k == Kind::Skirmisher) queuedWarriors++;
+    }
+  }
+  for(int id:w.buildingIds){
+    Entity* pb=w.get(id);
+    if(!pb||!pb->alive||pb->team!=AI_TEAM)continue;
+    for(Kind k:pb->bld.queue){if(k==Kind::Hussar||k==Kind::Dragoon||k==Kind::Grenadier||k==Kind::Falconet)queuedWarriors++;}
+  }
+
+  const bool underAttack = !intel.homeThreats.empty() || w.ai.alertTimer > 0.f;
+  const bool severeThreat = !intel.homeThreats.empty() &&
+                            intel.myPower < intel.homeThreatPower * 1.25f;
+
+  // 1) Annuler les chantiers condamnés sous le feu pour récupérer 100 % des ressources
+  for (const Entity* ub : intel.unfinished) {
+    float expectedHp = stats(ub->kind).hp * (0.1f + 0.9f * ub->bld.progress);
+    if (ub->hp < expectedHp * 0.30f && ub->bld.progress < 0.72f &&
+        isEnemyNearPoint(intel, ub->pos, TILE * 5.5f)) {
+      if (Entity* b = w.get(ub->id)) {
+        w.cancelBuild(*b);
+      }
+    }
+  }
+
+  // 2) Assigner des constructeurs sûrs (priorité absolue : casernes!)
+  for (const Entity* ub : intel.unfinished) {
+    if (!ub->alive) continue;
+    int maxB = (ub->kind == Kind::Barracks || ub->kind == Kind::Hall) ? 2 : 1;
+    if (ub->kind == Kind::Barracks && barracks == 1 && workers >= 4) maxB = 2;
+    assignBuildersSafe(w, intel, w.get(ub->id), maxB);
+  }
+
+  // 3) Ouverture anti-rush & construction adaptative
+  if (Entity* hall = intel.primaryHall; hall && workers > 0) {
+    Vec2 toEnemy = normalizeOr(w.ai.knownEnemyBase - hall->pos, {-0.707f, -0.707f});
+
+    // Priorité #1 : Première Caserne dès t=0, placée vers le front à portée du canon QG !
+    if (barracks == 0 && w.canAfford(AI_TEAM, stats(Kind::Barracks).cost)) {
+      Entity* b = placeNearDir(w, Kind::Barracks, hall->bld.tx, hall->bld.ty, toEnemy, 3, 6, true);
+      if (!b) b = placeNearDir(w, Kind::Barracks, hall->bld.tx, hall->bld.ty, toEnemy, 3, 9, false);
+      assignBuildersSafe(w, intel, b, 2);
+    }
+
+    if(w.teamTech[AI_TEAM]>=2){
+      bool hasStable=false,hasFoundry=false;
+      for(int id:w.buildingIds){Entity* eb=w.get(id);if(eb&&eb->alive&&eb->team==AI_TEAM){hasStable|=eb->kind==Kind::Stable;hasFoundry|=eb->kind==Kind::Foundry;}}
+      if(!hasStable&&w.canAfford(AI_TEAM,stats(Kind::Stable).cost)){Entity* s=placeNearDir(w,Kind::Stable,hall->bld.tx,hall->bld.ty,toEnemy,4,8,true);assignBuildersSafe(w,intel,s,2);}
+      if(!hasFoundry&&w.canAfford(AI_TEAM,stats(Kind::Foundry).cost)){Entity* f=placeNearDir(w,Kind::Foundry,hall->bld.tx,hall->bld.ty,toEnemy,4,9,true);assignBuildersSafe(w,intel,f,2);}
+    }
+
+    // Priorité #2 : Fermes dimensionnées sur le NOMBRE RÉEL d'ouvriers (zéro gaspillage de bois!)
+    int currentWantFarmers = std::clamp((workers + 1) / 2, 2, 10);
+    int desiredFarms = std::min(6, std::max(1, (currentWantFarmers + MAX_FARMERS - 1) / MAX_FARMERS));
+    bool needFarmSlot = (farms == 0) ||
+                        (farms < desiredFarms && completedFarms * MAX_FARMERS <= onFood &&
+                         unfinishedFarms == 0 && !severeThreat && barracks >= 1 &&
+                         w.wood(AI_TEAM) >= 100);
+    if (needFarmSlot && w.canAfford(AI_TEAM, stats(Kind::Farm).cost)) {
+      // Placer les fermes DERRIÈRE le QG (opposé à l'ennemi) pour protéger les fermiers du rush!
+      Vec2 safeDir = toEnemy * -1.f;
+      Entity* f = placeNearDir(w, Kind::Farm, hall->bld.tx, hall->bld.ty, safeDir, 2, 6, true);
+      if (!f) f = placeNearDir(w, Kind::Farm, hall->bld.tx, hall->bld.ty, safeDir, 2, 9, false);
+      assignBuildersSafe(w, intel, f, 1);
+    }
+
+    // Priorité #3 : Dépôt proche de la mine d'or (et un dépôt bois si éloigné)
+    if (!underAttack && workers >= 7 && barracks >= 1 && farms >= 1 &&
+        depots < 2 && w.wood(AI_TEAM) >= 115 && w.canAfford(AI_TEAM, stats(Kind::Depot).cost)) {
+      int targetMine = w.nearestMine(hall->pos);
+      bool depotPlaced = false;
+      if (targetMine >= 0) {
+        const Entity* mine = w.get(targetMine);
+        Entity* drop = w.nearestDropOff(AI_TEAM, mine->pos);
+        bool depotNearby = false;
+        for (const Entity* depot : intel.myDepots) {
+          if (depot->alive && dist(mine->pos, depot->pos) <= TILE * 4.5f) {
+            depotNearby = true;
+            break;
+          }
+        }
+        if (!depotNearby && drop && dist(mine->pos, drop->pos) > TILE * 4.5f &&
+            !isEnemyNearPoint(intel, mine->pos, TILE * 8.f)) {
+          Entity* d = placeNearDir(w, Kind::Depot, mine->bld.tx, mine->bld.ty,
+                                   hall->pos - mine->pos, 2, 4, false);
+          assignBuildersSafe(w, intel, d, 1);
+          if (d) {
+            depots++;
+            depotPlaced = true;
+          }
+        }
+      }
+      if (!depotPlaced && depots == 1 && workers >= 10 && w.wood(AI_TEAM) >= 135) {
+        int treeId = w.nearestReachableTree(hall->pos, hall->pos);
+        if (treeId >= 0) {
+          const Entity* tree = w.get(treeId);
+          Entity* drop = w.nearestDropOff(AI_TEAM, tree->pos);
+          if (drop && dist(tree->pos, drop->pos) > TILE * 6.0f &&
+              !isEnemyNearPoint(intel, tree->pos, TILE * 8.f)) {
+            Entity* d = placeNearDir(w, Kind::Depot, tree->bld.tx, tree->bld.ty,
+                                     hall->pos - tree->pos, 2, 4, false);
+            assignBuildersSafe(w, intel, d, 1);
+            if (d) depots++;
+          }
+        }
+      }
+    }
+
+    // Priorité #4 : 2e et 3e Caserne pour produire vite en milieu/fin de partie
+    bool wantMoreBarracks =
+        (barracks == 1 && workers >= 8 && w.wood(AI_TEAM) >= 175 && !severeThreat) ||
+        (barracks == 2 && workers >= 12 && w.wood(AI_TEAM) >= 240 && !underAttack);
+    if (wantMoreBarracks && w.canAfford(AI_TEAM, stats(Kind::Barracks).cost)) {
+      Entity* b = placeNearDir(w, Kind::Barracks, hall->bld.tx, hall->bld.ty, toEnemy, 4, 11, false);
+      assignBuildersSafe(w, intel, b, 2);
+    }
+
+    // Priorité #5 : Expansion (2e QG près d'une mine sûre)
+    if (halls < 2 && workers >= 12 && !underAttack &&
+        w.canAfford(AI_TEAM, stats(Kind::Hall).cost)) {
+      const Entity* bestMine = nullptr;
+      float bestDist = 1e9f;
+      for (int mid : w.mineIds) {
+        const Entity* m = w.get(mid);
+        if (!m || !m->alive || m->bld.resAmount < 400) continue;
+        float dHome = dist(m->pos, hall->pos);
+        if (dHome < TILE * 8.f) continue;  // trop proche du QG principal
+        if (isEnemyNearPoint(intel, m->pos, TILE * 10.f)) continue;
+        if (dHome < bestDist) { bestDist = dHome; bestMine = m; }
+      }
+      if (bestMine) {
+        Entity* exp = placeNearDir(w, Kind::Hall, bestMine->bld.tx, bestMine->bld.ty,
+                                   hall->pos - bestMine->pos, 2, 5, false);
+        assignBuildersSafe(w, intel, exp, 2);
+      }
+    }
+  }
+
+  // 4) Équilibrage dynamique des ouvriers (Nourriture / Bois / Or)
+  // Toujours garder au moins 2 bûcherons dès 5 ouvriers pour ne jamais bloquer bois/fermes/archers!
+  int totalFarmSlots = completedFarms * MAX_FARMERS;
+  int minWood = (workers >= 5) ? 2 : 1;
+  int wantFood = std::min(totalFarmSlots, std::max(2, (workers - minWood)));
+  wantFood = std::min(wantFood, std::max(2, (workers * 9) / 20));
+  if (w.food(AI_TEAM) < 130 && totalFarmSlots > wantFood && (workers - wantFood) > minWood) {
+    wantFood++;
+  }
+  int wantGold = 0;
+  if (barracks >= 1) {
+    if (w.gold(AI_TEAM) < 120) wantGold = std::max(1, std::min(3, (workers - minWood) / 3));
+    else if (w.gold(AI_TEAM) < 250) wantGold = std::max(1, std::min(2, (workers - minWood) / 4));
+    else wantGold = 1;
+  }
+
+  auto assignWorkerToNeed = [&](Entity& u) -> bool {
+    // 1. Nourriture prioritaire si ferme libre et sous-équipée
+    if (onFood < wantFood) {
+      int f = w.nearestFreeFarm(AI_TEAM, u.pos, u.id);
+      if (f >= 0 && w.orderGather(u, f)) { onFood++; return true; }
+    }
+    // 2. Or prioritaire dès qu'une caserne existe et qu'on manque d'or pour les guerriers
+    if (onGold < wantGold) {
+      int m = w.nearestMine(u.pos);
+      if (m >= 0 && !isEnemyNearPoint(intel, w.get(m)->pos, TILE * 6.5f) &&
+          w.orderGather(u, m)) {
+        onGold++;
+        return true;
+      }
+    }
+    // 3. Bois (en évitant les arbres inaccessibles ou campés par des ennemis)
+    int t = w.nearestReachableTree(u.pos, w.ai.homePos, u.id);
+    if (t >= 0 && w.orderGather(u, t)) { onWood++; return true; }
+    // 4. Repli : ferme libre ou mine
+    int f = w.nearestFreeFarm(AI_TEAM, u.pos, u.id);
+    if (f >= 0 && w.orderGather(u, f)) { onFood++; return true; }
+    int m = w.nearestMine(u.pos);
+    if (m >= 0 && w.orderGather(u, m)) { onGold++; return true; }
+    return false;
+  };
+
+  for (const Entity* cw : intel.myWorkers) {
+    if (cw->order != Order::None) continue;
+    auto it = w.ai.workerSafeTimer.find(cw->id);
+    if (it != w.ai.workerSafeTimer.end() && it->second > 0.f) continue;
+    if (Entity* u = w.get(cw->id)) assignWorkerToNeed(*u);
+  }
+
+  // Rééquilibrage doux (1 ouvrier max par tick macro pour éviter les allers-retours)
+  if (onFood < wantFood && onWood >= 2 && totalFarmSlots > onFood) {
+    for (const Entity* cw : intel.myWorkers) {
+      if (cw->order == Order::Gather && cw->gather.carriedType == Res::Wood &&
+          cw->gather.carried == 0) {
+        auto it = w.ai.workerSafeTimer.find(cw->id);
+        if (it != w.ai.workerSafeTimer.end() && it->second > 0.f) continue;
+        int f = w.nearestFreeFarm(AI_TEAM, cw->pos, cw->id);
+        if (f >= 0 && w.orderGather(*w.get(cw->id), f)) {
+          onFood++; onWood--;
+          break;
+        }
+      }
+    }
+  } else if (onGold < wantGold && onWood >= 3) {
+    for (const Entity* cw : intel.myWorkers) {
+      if (cw->order == Order::Gather && cw->gather.carriedType == Res::Wood &&
+          cw->gather.carried == 0) {
+        auto it = w.ai.workerSafeTimer.find(cw->id);
+        if (it != w.ai.workerSafeTimer.end() && it->second > 0.f) continue;
+        int m = w.nearestMine(cw->pos);
+        if (m >= 0 && !isEnemyNearPoint(intel, w.get(m)->pos, TILE * 6.5f) &&
+            w.orderGather(*w.get(cw->id), m)) {
+          onGold++; onWood--;
+          break;
+        }
+      }
+    }
+  }
+
+  // 5) Entraînement économe : ouverture 1 Ouvrier + 2 Guerriers, puis alternance Éco / Armée
+  int totalWorkers = workers + queuedWorkers;
+  int totalW = warriors + queuedWarriors;
+  int totalA = archers + queuedArchers;
+  int totalCombat = totalW + totalA;
+  int maxWorkers = (halls >= 2) ? 16 : 12;
+
+  bool pauseWorkersForDefense = severeThreat && totalWorkers >= 5 && totalCombat < 5;
+
+  // Priorité en début de partie : avoir au moins 2 combattants avant de réinvestir toute la nourriture en ouvriers!
+  bool needOpeningArmy = (barracks >= 1 && totalCombat < 2);
+  bool wantWorkerNow = false;
+  if (!pauseWorkersForDefense && !needOpeningArmy && totalWorkers < maxWorkers) {
+    // Alterner : après les 2 premiers combattants, pousser vers 7 puis 10 ouvriers (16 avec 2 QG)
+    if (totalWorkers < 7) wantWorkerNow = true;
+    else if (totalCombat >= (totalWorkers - 4)) wantWorkerNow = true;
+  }
+  // Avant la fin de la première caserne, lancer un 5e ouvrier immédiatement (il reste 200N pour 2 guerriers!)
+  if (!pauseWorkersForDefense && totalWorkers < maxWorkers &&
+      (barracks == 0 || (totalWorkers < 5 && !severeThreat))) {
+    wantWorkerNow = true;
+  }
+
+  for (const Entity* ch : intel.myHalls) {
+    if (ch->bld.progress < 1.f) continue;
+    Entity* h = w.get(ch->id);
+    if (!h || h->bld.queue.size() >= 2) continue;
+
+    // 1 seul éclaireur par partie, seulement une fois l'armée et l'éco solides
+    bool wantScout = !w.ai.scoutBuilt && (scouts + queuedScouts == 0) &&
+                     totalWorkers >= 8 && totalCombat >= 4 &&
+                     !underAttack && w.food(AI_TEAM) >= 160 &&
+                     w.canAfford(AI_TEAM, stats(Kind::Scout).cost);
+    if (wantScout) {
+      if (w.train(*h, Kind::Scout)) {
+        w.ai.scoutBuilt = true;
+        queuedScouts++;
+        continue;
+      }
+    }
+
+    if (wantWorkerNow && w.canAfford(AI_TEAM, stats(Kind::Worker).cost)) {
+      if (w.train(*h, Kind::Worker)) {
+        totalWorkers++;
+        wantWorkerNow = false;
+      }
+    }
+  }
+
+  // Tech 2 savings and research
+  if(w.teamTech[AI_TEAM]<2 && !w.teamTechResearching[AI_TEAM] && barracks>=1 &&
+     workers>=7 && totalCombat>=3 && w.canAfford(AI_TEAM,Cost{200,0,150}) && !underAttack){
+    w.startTech2(AI_TEAM);
+  }
+
+  // 6) Entraînement adaptatif Guerriers / Archers (contre-composition, sans snipe à 90N!)
+  float targetWarriorRatio = 0.55f;
+  if (w.ai.seenEnemyArchers > w.ai.seenEnemyWarriors + 1) {
+    targetWarriorRatio = 0.72f;  // Beaucoup d'archers ennemis -> plonger en guerriers!
+  } else if (w.ai.seenEnemyWarriors > w.ai.seenEnemyArchers + 1) {
+    targetWarriorRatio = 0.38f;  // Beaucoup de guerriers ennemis -> écran + archers!
+  }
+
+  for (const Entity* cb : intel.myBarracks) {
+    if (cb->bld.progress < 1.f) continue;
+    Entity* b = w.get(cb->id);
+    if (!b || b->bld.queue.size() >= 2) continue;
+
+    // Ne pas voler la nourriture quand le QG attend 100N pour un ouvrier prioritaire
+    if (wantWorkerNow && !severeThreat && totalCombat >= 2 && w.food(AI_TEAM) < 190) {
+      continue;
+    }
+
+    bool preferWarrior = (totalCombat < 2) ||
+                         (static_cast<float>(totalW) < static_cast<float>(totalCombat + 1) * targetWarriorRatio);
+
+    if (preferWarrior) {
+      Kind pick = w.teamTech[AI_TEAM]>=2 ? Kind::Warrior : Kind::Militia;
+      if (w.canAfford(AI_TEAM, stats(pick).cost) && w.train(*b, pick)) {
+        totalW++; totalCombat++;
+      } else if (w.canAfford(AI_TEAM, stats(Kind::Archer).cost) && w.train(*b, Kind::Archer)) {
+        totalA++; totalCombat++;
+      }
+    } else {
+      if (w.canAfford(AI_TEAM, stats(Kind::Archer).cost) && w.train(*b, Kind::Archer)) {
+        totalA++; totalCombat++;
+      } else {
+        Kind pick = w.teamTech[AI_TEAM]>=2 ? Kind::Warrior : Kind::Militia;
+        if (w.canAfford(AI_TEAM, stats(pick).cost) && w.train(*b, pick)) {totalW++;totalCombat++;}
+      }
+    }
+  }
+
+  if(w.teamTech[AI_TEAM]>=2){
+    for(int id:w.buildingIds){
+      Entity* pb=w.get(id);if(!pb||!pb->alive||pb->team!=AI_TEAM||pb->bld.progress<1.f||pb->bld.queue.size()>=2)continue;
+      if(pb->kind==Kind::Stable){
+        Kind k=(totalCombat%2==0)?Kind::Hussar:Kind::Dragoon;
+        w.train(*pb,k);
+      }else if(pb->kind==Kind::Foundry){
+        Kind k=(totalCombat%3==0)?Kind::Falconet:Kind::Grenadier;
+        w.train(*pb,k);
+      }
+    }
+  }
+}
+
+// ───────────────────────────── Micro : Ouvriers ─────────────────────────────
+void microWorkers(World& w, const IntelSnapshot& intel, float dt) {
+  for (auto it = w.ai.workerSafeTimer.begin(); it != w.ai.workerSafeTimer.end();) {
+    const Entity* worker = w.get(it->first);
+    if (!worker || !worker->alive || worker->kind != Kind::Worker || it->second <= dt) {
+      it = w.ai.workerSafeTimer.erase(it);
+    } else {
+      it->second -= dt;
+      ++it;
+    }
+  }
+
+  for (const Entity* cw : intel.myWorkers) {
+    const Entity* threat = closestEntity(intel.visEnemyCombat, cw->pos, TILE * 7.5f);
+    if (!threat) continue;
+
+    float dThreat = dist(cw->pos, threat->pos);
+    float dangerDist = (threat->kind == Kind::Warrior) ? (TILE * 6.0f) : (TILE * 6.8f);
+    if (dThreat > dangerDist) continue;
+
+    // Chercher le QG allié le plus proche et TOURNER autour à l'opposé de la menace
+    // pour que le canon du QG fasse un carnage sans que l'ouvrier ne se fasse coincer dans un coin!
+    const Entity* hall = closestEntity(intel.myHalls, cw->pos);
+    Entity* u = w.get(cw->id);
+    if (!u) continue;
+
+    Vec2 fleeDest;
+    if (hall) {
+      float dHall = dist(cw->pos, hall->pos);
+      if (dHall <= TILE * 3.8f && dThreat > TILE * 3.8f) {
+        continue;
+      }
+      Vec2 toThreat = normalizeOr(threat->pos - hall->pos, {-0.707f, -0.707f});
+      Vec2 away = toThreat * -1.f;
+      if (dHall <= TILE * 3.5f) {
+        // Kiting en cercle autour du QG (choix du côté tangent qui s'éloigne de l'ennemi)
+        Vec2 fromHall = normalizeOr(cw->pos - hall->pos, away);
+        Vec2 tanA{-fromHall.y, fromHall.x};
+        Vec2 tanB{fromHall.y, -fromHall.x};
+        Vec2 pickTan = (tanA.x * away.x + tanA.y * away.y >= tanB.x * away.x + tanB.y * away.y)
+                           ? tanA
+                           : tanB;
+        Vec2 orbDir = normalizeOr(pickTan * 0.78f + away * 0.35f, away);
+        fleeDest = pickSafePoint(w, hall->pos, orbDir, TILE * 2.75f, hall->pos + away * (TILE * 2.6f));
+      } else {
+        fleeDest = pickSafePoint(w, hall->pos, away, TILE * 2.7f, hall->pos);
+      }
+    } else {
+      Vec2 away = normalizeOr(cw->pos - threat->pos, {0.707f, 0.707f});
+      fleeDest = pickSafePoint(w, cw->pos, away, TILE * 5.0f, w.ai.homePos);
+    }
+
+    w.ai.workerSafeTimer[cw->id] = 1.6f;
+    issueMoveSmart(w, *u, fleeDest);
+  }
+}
+
+// ───────────────────────────── Micro : Éclaireur ─────────────────────────────
+void microScouts(World& w, const IntelSnapshot& intel) {
+  for (const Entity* cs : intel.myScouts) {
+    Entity* u = w.get(cs->id);
+    if (!u) continue;
+
+    // Fuir toute unité de combat ou le canon du QG ennemi
+    if (!w.ai.scoutWaypoints.empty()) {
+      Vec2 wp = w.ai.scoutWaypoints[w.ai.scoutIdx % w.ai.scoutWaypoints.size()];
+      bool waypointThreatened = false;
+      for (const Entity* eb : intel.visEnemyBlds) {
+        if (eb->kind == Kind::Hall && dist(wp, eb->pos) < TILE * 10.2f) {
+          waypointThreatened = true;
+          break;
+        }
+      }
+      if (waypointThreatened) {
+        w.ai.scoutIdx = (w.ai.scoutIdx + 1) % w.ai.scoutWaypoints.size();
+      }
+    }
+
+    Vec2 threatVec{0.f, 0.f};
+    bool danger = false;
+    for (const Entity* ec : intel.visEnemyCombat) {
+      float d = dist(cs->pos, ec->pos);
+      if (d < TILE * 6.8f) {
+        threatVec = threatVec + normalizeOr(cs->pos - ec->pos, {1.f, 0.f}) * (1.f / std::max(d, 24.f));
+        danger = true;
+      }
+    }
+    for (const Entity* eb : intel.visEnemyBlds) {
+      if (eb->kind == Kind::Hall) {
+        float d = dist(cs->pos, eb->pos);
+        if (d < TILE * 10.2f) {
+          threatVec = threatVec + normalizeOr(cs->pos - eb->pos, {1.f, 0.f}) * (2.f / std::max(d, 32.f));
+          danger = true;
+        }
+      }
+    }
+
+    if (danger) {
+      Vec2 flee = pickSafePoint(w, cs->pos, threatVec, TILE * 5.5f, w.ai.homePos);
+      issueMoveSmart(w, *u, flee);
+      continue;
+    }
+
+    // Harcèlement opportuniste d'un ouvrier ennemi isolé
+    const Entity* weakW = closestEntity(intel.visEnemyWorkers, cs->pos, TILE * 5.5f);
+    if (weakW && !isNearEnemyHallCannon(intel.visEnemyBlds, weakW->pos, TILE * 1.5f)) {
+      issueAttackSmart(w, *u, weakW->id, false);
+      continue;
+    }
+
+    // Patrouille de reconnaissance
+    if (!w.ai.scoutWaypoints.empty()) {
+      Vec2 wp = w.ai.scoutWaypoints[w.ai.scoutIdx % w.ai.scoutWaypoints.size()];
+      if (dist(cs->pos, wp) < TILE * 3.5f) {
+        w.ai.scoutIdx = (w.ai.scoutIdx + 1) % w.ai.scoutWaypoints.size();
+        wp = w.ai.scoutWaypoints[w.ai.scoutIdx];
+      }
+      issueMoveSmart(w, *u, wp);
+    }
+  }
+}
+
+// ───────────────────────────── Sélection de cible & Focus-Fire ─────────────────────────────
+const Entity* chooseBestTarget(const World& w, const Entity& attacker,
+                               const std::vector<const Entity*>& candidates,
+                               const std::vector<const Entity*>& bldCandidates,
+                               const std::vector<const Entity*>& friendlyArchers,
+                               const std::unordered_map<int, float>& incomingDmg,
+                               bool defending) {
+  const Entity* best = nullptr;
+  float bestScore = -1e9f;
+  const float myRange = stats(attacker.kind).range;
+
+  for (const Entity* t : candidates) {
+    if (!t || !t->alive) continue;
+    float d = w.reachDist(attacker, *t);
+    float searchCap = defending ? (TILE * 16.f) : (TILE * 12.f);
+    if (d > searchCap) continue;
+
+    float maxHp = stats(t->kind).hp;
+    float hpRatio = std::clamp(t->hp / std::max(maxHp, 1.f), 0.f, 1.f);
+    auto it = incomingDmg.find(t->id);
+    float inc = (it != incomingDmg.end()) ? it->second : 0.f;
+
+    float score = 0.f;
+    if (t->kind == Kind::Warrior) score += (attacker.kind == Kind::Archer) ? 38.f : 34.f;
+    else if (t->kind == Kind::Archer) score += (attacker.kind == Kind::Warrior) ? 48.f : 42.f;
+    else if (t->kind == Kind::Falconet) score += 58.f;
+    else if (t->kind == Kind::Grenadier) score += 46.f;
+    else if (t->kind == Kind::Musketeer) score += 44.f;
+    else if (t->kind == Kind::Skirmisher) score += 40.f;
+    else if (t->kind == Kind::Hussar) score += 50.f;
+    else if (t->kind == Kind::Dragoon) score += 46.f;
+    else if (t->kind == Kind::Pikeman) score += 36.f;
+    else if (t->kind == Kind::Militia) score += 32.f;
+    else if (t->kind == Kind::Worker) score += defending ? 14.f : 26.f;
+    else if (t->kind == Kind::Scout) score += 12.f;
+
+    // Bonus focus-fire sur les ennemis déjà blessés (réduit vite le DPS ennemi!)
+    score += (1.f - hpRatio) * 30.f;
+
+    // Les guerriers protègent les archers alliés menacés de près
+    if (attacker.kind == Kind::Warrior && isCombatUnit(*t)) {
+      for (const Entity* fa : friendlyArchers) {
+        if (dist(t->pos, fa->pos) < TILE * 3.5f) {
+          score += 24.f;
+          break;
+        }
+      }
+    }
+
+    // Bonus si déjà à portée de tir / mêlée
+    if (d <= myRange + 8.f) score += 20.f;
+    score -= d * 0.08f;
+
+    // Éviter le gaspillage (overkill) quand la cible est déjà condamnée
+    if (inc >= t->hp + 4.f) score -= 55.f;
+
+    if (score > bestScore) {
+      bestScore = score;
+      best = t;
+    }
+  }
+
+  if (best) return best;
+
+  // Sinon, choisir la structure ennemie la plus stratégique
+  for (const Entity* b : bldCandidates) {
+    if (!b || !b->alive) continue;
+    float d = w.reachDist(attacker, *b);
+    float score = 10.f - d * 0.025f;
+    if (b->kind == Kind::Barracks) score += 30.f;
+    else if (b->kind == Kind::Hall) score += 24.f;
+    else if (b->kind == Kind::Farm) score += 12.f;
+    else if (b->kind == Kind::Depot) score += 14.f;
+    if (score > bestScore) {
+      bestScore = score;
+      best = b;
+    }
+  }
+  return best;
+}
+
+// ───────────────────────────── Micro : Armée & Posture ─────────────────────────────
+void microArmy(World& w, const IntelSnapshot& intel, float dt) {
+  // Décrémenter les timers de kiting
+  for (auto it = w.ai.kiteCooldown.begin(); it != w.ai.kiteCooldown.end(); ) {
+    it->second -= dt;
+    if (it->second <= 0.f || !w.get(it->first)) it = w.ai.kiteCooldown.erase(it);
+    else ++it;
+  }
+
+  const int myCount = static_cast<int>(intel.myCombat.size());
+  const bool needDefend = !intel.homeThreats.empty() ||
+                          (w.ai.alertTimer > 0.f && dist(w.ai.lastAlertPos, w.ai.homePos) <= TILE * 18.f);
+
+  // Calculer la puissance estimée du canon QG ennemi pour décider s'il faut pousser ou reculer
+  bool enemyHasHall = false;
+  for (const Entity* eb : intel.visEnemyBlds) if (eb->kind == Kind::Hall) enemyHasHall = true;
+
+  if (needDefend) {
+    w.ai.posture = AIState::Posture::Defend;
+    w.ai.commitTimer = 0.f;
+  } else if (w.ai.posture == AIState::Posture::Attack) {
+    // Retraite tactique si on se fait submerger loin de la base
+    float enemyDanger = intel.visEnemyPower + (enemyHasHall ? 3.8f : 0.f);
+    if (!intel.visEnemyCombat.empty() && intel.myPower < enemyDanger * 0.68f && w.ai.commitTimer <= 0.f) {
+      w.ai.posture = AIState::Posture::Opening;
+      w.ai.waveCooldown = 8.0f;
+      w.ai.lastWaveSize = myCount;
+    } else if (myCount == 0) {
+      w.ai.posture = AIState::Posture::Opening;
+      w.ai.waveCooldown = 6.0f;
+    }
+  } else {
+    // Décision de lancement d'une offensive coordonnée (fini les vagues suicide de 3 unités!)
+    float minPowerNeeded = std::max(5.5f, intel.visEnemyPower * 1.15f + (enemyHasHall ? 3.2f : 1.5f));
+    bool strongEnough = (myCount >= 6 && intel.myPower >= minPowerNeeded);
+    bool latePush = (myCount >= 16) || (w.ai.gameTime > 150.f && myCount >= 10);
+    bool mopUp = (!w.ai.lastKnownEnemyBlds.empty() && intel.visEnemyCombat.empty() && myCount >= 5);
+    if (w.ai.waveCooldown <= 0.f && (strongEnough || latePush || mopUp)) {
+      w.ai.posture = AIState::Posture::Attack;
+      w.ai.commitTimer = 5.0f;
+    } else {
+      w.ai.posture = AIState::Posture::Opening;
+    }
+  }
+
+  // Objectif principal quand l'IA attaque
+  Vec2 attackGoal = w.ai.knownEnemyBase;
+  if (!w.ai.lastKnownEnemyBlds.empty()) {
+    float bd = 1e9f;
+    for (Vec2 p : w.ai.lastKnownEnemyBlds) {
+      float d = dist(p, w.ai.homePos);
+      if (d < bd) { bd = d; attackGoal = p; }
+    }
+  } else if (!w.ai.scoutWaypoints.empty() && w.ai.posture == AIState::Posture::Attack) {
+    attackGoal = w.ai.scoutWaypoints[w.ai.scoutIdx % w.ai.scoutWaypoints.size()];
+  }
+
+  std::vector<const Entity*> friendlyArchers;
+  for (const Entity* u : intel.myCombat) {
+    if (u->kind == Kind::Archer || u->kind == Kind::Musketeer || u->kind == Kind::Skirmisher ||
+        u->kind == Kind::Dragoon || u->kind == Kind::Falconet) friendlyArchers.push_back(u);
+  }
+
+  std::unordered_map<int, float> incomingDmg;
+  const std::vector<const Entity*>& primaryTargets =
+      (w.ai.posture == AIState::Posture::Defend && !intel.homeThreats.empty())
+          ? intel.homeThreats
+          : intel.visEnemyUnits;
+
+  for (const Entity* cu : intel.myCombat) {
+    Entity* u = w.get(cu->id);
+    if (!u) continue;
+    const Stats& s = stats(u->kind);
+
+    // 1) Micro de kiting pour les Archers (reculer pendant le rechargement si un guerrier approche!)
+    if (u->kind == Kind::Archer || u->kind == Kind::Musketeer || u->kind == Kind::Skirmisher ||
+        u->kind == Kind::Dragoon || u->kind == Kind::Falconet) {
+      const Entity* closestMelee = nullptr;
+      float bestMeleeD = 66.f;
+      for (const Entity* ec : intel.visEnemyCombat) {
+        if (ec->kind!=Kind::Warrior&&ec->kind!=Kind::Militia&&ec->kind!=Kind::Pikeman&&ec->kind!=Kind::Hussar&&ec->kind!=Kind::Grenadier&&ec->kind!=Kind::Scout) continue;
+        float d = dist(u->pos, ec->pos);
+        if (d < bestMeleeD) { bestMeleeD = d; closestMelee = ec; }
+      }
+      if (closestMelee && u->combat.cooldown > 0.22f) {
+        if (w.ai.kiteCooldown[u->id] > 0.f && u->order == Order::Move) {
+          continue;  // Laisser finir le pas de recul en cours avant de tirer
+        }
+        if (w.ai.kiteCooldown[u->id] <= 0.f) {
+          // Reculer vers le QG allié si proche (pour attirer l'ennemi sous le canon!)
+          Vec2 away = normalizeOr(u->pos - closestMelee->pos, {0.707f, 0.707f});
+          if (w.ai.posture == AIState::Posture::Defend && intel.primaryHall) {
+            Vec2 toHome = normalizeOr(intel.primaryHall->pos - u->pos, away);
+            away = normalizeOr(away * 0.55f + toHome * 0.45f, away);
+          }
+          Vec2 kitePt = pickSafePoint(w, u->pos, away, 56.f, w.ai.homePos);
+          w.ai.kiteCooldown[u->id] = 0.28f;
+          issueMoveSmart(w, *u, kitePt);
+          continue;
+        }
+      }
+
+      // Archer très blessé avec des alliés proches : se replier brièvement en arrière
+      if (u->hp < s.hp * 0.34f && myCount >= 2 && w.ai.posture == AIState::Posture::Defend &&
+          intel.primaryHall && closestEntity(intel.visEnemyCombat, u->pos, 115.f)) {
+        Vec2 back = normalizeOr(intel.primaryHall->pos - u->pos, {0.707f, 0.707f});
+        Vec2 retreatPt = pickSafePoint(w, u->pos, back, 72.f, intel.primaryHall->pos);
+        issueMoveSmart(w, *u, retreatPt);
+        continue;
+      }
+    }
+
+    // 2) Micro de survie pour les Guerriers très blessés à la limite du canon QG
+    if (u->kind == Kind::Warrior && w.ai.posture == AIState::Posture::Defend &&
+        intel.primaryHall && u->hp < s.hp * 0.22f && myCount >= 3 &&
+        !isInsideHallDefense(w, u->pos, -TILE * 1.2f)) {
+      issueMoveSmart(w, *u, intel.primaryHall->pos);
+      continue;
+    }
+
+    // 3) Sélection de cible intelligente (focus-fire + évitement d'overkill)
+    const bool defending = (w.ai.posture == AIState::Posture::Defend);
+
+    // En infériorité numérique pendant un rush, ne pas sortir hors de portée du canon du QG!
+    if (defending && intel.primaryHall && intel.myPower < intel.homeThreatPower * 0.95f) {
+      float safeHallRange = stats(Kind::Hall).range + stats(Kind::Hall).tiles * TILE * 0.5f;
+      const Entity* closestTh = closestEntity(intel.homeThreats, intel.primaryHall->pos);
+      if (closestTh && dist(closestTh->pos, intel.primaryHall->pos) > safeHallRange - TILE * 0.6f) {
+        issueMoveSmart(w, *u, w.ai.rallyPos);
+        continue;
+      }
+    }
+
+    const Entity* target = chooseBestTarget(w, *u, primaryTargets, intel.visEnemyBlds,
+                                            friendlyArchers, incomingDmg, defending);
+    if (target) {
+      incomingDmg[target->id] += s.damage * 1.1f;
+      issueAttackSmart(w, *u, target->id, false);
+      continue;
+    }
+
+    // 4) Ordre de posture quand aucun ennemi n'est à portée immédiate
+    if (w.ai.posture == AIState::Posture::Defend) {
+      Vec2 defendPos = w.ai.alertTimer > 0.f ? w.ai.lastAlertPos : w.ai.rallyPos;
+      issueAttackMoveSmart(w, *u, defendPos);
+    } else if (w.ai.posture == AIState::Posture::Attack) {
+      // Éviter de s'empaler seul sur le canon du QG ennemi sans le reste de l'armée
+      issueAttackMoveSmart(w, *u, attackGoal);
+    } else {
+      // Rassemblement au point de ralliement (formation défensive en arc devant le QG)
+      if (dist(u->pos, w.ai.rallyPos) > TILE * 4.5f) {
+        issueAttackMoveSmart(w, *u, w.ai.rallyPos);
+      }
+    }
+  }
+}
+
+}  // namespace
+
+void World::aiOnDamaged(const Entity& t) {
+  if (t.team != AI_TEAM || !t.alive) return;
+  ai.lastAlertPos = t.pos;
+  ai.alertTimer = 4.5f;
+}
+
+void World::aiThink() {
+  const float dt = AI_MICRO_INTERVAL;
+  ai.gameTime += dt;
+  ai.macroTimer -= dt;
+  ai.alertTimer = std::max(0.f, ai.alertTimer - dt);
+  ai.waveCooldown = std::max(0.f, ai.waveCooldown - dt);
+  ai.commitTimer = std::max(0.f, ai.commitTimer - dt);
+
+  IntelSnapshot intel = gatherIntel(*this);
+  updateRallyPoints(*this, intel);
+
+  // Macro cadence (~0.85s) : économie, placement, construction et production
+  if (ai.macroTimer <= 0.f) {
+    ai.macroTimer = AI_MACRO_INTERVAL;
+    runMacro(*this, intel);
+  }
+
+  // Micro cadence (0.15s) : défense anti-rush, fuite ouvriers, scouting et focus-fire
+  microWorkers(*this, intel, dt);
+  microScouts(*this, intel);
+  microArmy(*this, intel, dt);
+}
+
+
+==================== C:\Users\Djahnis\Downloads\mini_rts\src\sim\Collision.cpp ====================
+#include "sim/Game.h"
+
+#include <algorithm>
+#include <cmath>
+
+using namespace Balance;
+
+namespace {
+
+constexpr float TWO_PI = 6.2831853f;
+
+bool isStationaryUnit(const Entity& u) {
+  if (u.order == Order::None) return true;
+  if (u.order == Order::Gather && u.gather.phase == GatherPhase::Harvesting) return true;
+  if ((u.order == Order::Build || u.order == Order::Deconstruct || u.order == Order::Repair) &&
+      u.move.pathIdx >= u.move.path.size()) return true;
+  if (u.order == Order::Attack && u.move.pathIdx >= u.move.path.size()) return true;
+  return false;
+}
+
+bool isWorkingLocked(const Entity& u) {
+  return (u.order == Order::Gather && u.gather.phase == GatherPhase::Harvesting) ||
+         ((u.order == Order::Build || u.order == Order::Deconstruct || u.order == Order::Repair) &&
+          u.move.pathIdx >= u.move.path.size());
+}
+
+bool isEcoTransit(const Entity& u) {
+  return u.kind == Kind::Worker &&
+         (u.order == Order::Gather || u.order == Order::Build ||
+          u.order == Order::Deconstruct || u.order == Order::Repair) &&
+         !isStationaryUnit(u);
+}
+
+bool unitsCollide(const Entity& mover, const Entity& other) {
+  if (mover.team != other.team) return true;
+  if (mover.kind == Kind::Worker &&
+      (mover.order == Order::Gather || mover.order == Order::Build ||
+       mover.order == Order::Deconstruct || mover.order == Order::Repair)) {
+    return false;
+  }
+  if (other.kind == Kind::Worker &&
+      (other.order == Order::Gather || other.order == Order::Build ||
+       other.order == Order::Deconstruct || other.order == Order::Repair) &&
+      !isStationaryUnit(other)) {
+    return false;
+  }
+  return true;
+}
+
+float wallPenetration(const World& w, Vec2 pos, float rad) {
+  float worst = 0.f;
+  const float mapW = static_cast<float>(MAP_W * TILE);
+  const float mapH = static_cast<float>(MAP_H * TILE);
+  worst = std::max(worst, rad - pos.x);
+  worst = std::max(worst, rad - pos.y);
+  worst = std::max(worst, pos.x - (mapW - rad));
+  worst = std::max(worst, pos.y - (mapH - rad));
+
+  int x0 = std::max(0, tileOf(pos.x - rad));
+  int x1 = std::min(MAP_W - 1, tileOf(pos.x + rad));
+  int y0 = std::max(0, tileOf(pos.y - rad));
+  int y1 = std::min(MAP_H - 1, tileOf(pos.y + rad));
+  for (int ty = y0; ty <= y1; ty++) {
+    for (int tx = x0; tx <= x1; tx++) {
+      if (!w.isBlocked(tx, ty)) continue;
+      float rx0 = static_cast<float>(tx * TILE);
+      float ry0 = static_cast<float>(ty * TILE);
+      float cx = std::clamp(pos.x, rx0, rx0 + TILE);
+      float cy = std::clamp(pos.y, ry0, ry0 + TILE);
+      float dx = pos.x - cx;
+      float dy = pos.y - cy;
+      float d = std::sqrt(dx * dx + dy * dy);
+      if (d < rad) worst = std::max(worst, rad - d);
+    }
+  }
+  return worst;
+}
+
+bool isSpotTaken(const World& w, Vec2 pos, float radius, int ignoreId, float extraPad) {
+  for (int id : w.unitIds) {
+    if (id == ignoreId) continue;
+    const Entity* o = w.get(id);
+    if (!o || !o->alive) continue;
+    float minD = radius + unitRadius(o->kind) + extraPad;
+    float minD2 = minD * minD;
+
+    if (isStationaryUnit(*o)) {
+      Vec2 d = pos - o->pos;
+      if (d.x * d.x + d.y * d.y < minD2) return true;
+    }
+
+    if (o->order == Order::Move ||
+        o->order == Order::AttackMove ||
+        (o->order == Order::Gather && o->gather.phase == GatherPhase::GoingToNode) ||
+        ((o->order == Order::Build || o->order == Order::Deconstruct || o->order == Order::Repair) &&
+         o->move.pathIdx < o->move.path.size())) {
+      Vec2 reserved = !o->move.path.empty() ? o->move.path.back() : o->move.dest;
+      Vec2 d = pos - reserved;
+      if (d.x * d.x + d.y * d.y < minD2) return true;
+    }
+  }
+  return false;
+}
+
+bool findFreeSpotWithPad(const World& w, Vec2 base, Vec2 center, float unitRad,
+                         int ignoreId, float extraPad, Vec2& out) {
+  const float mapW = static_cast<float>(MAP_W * TILE);
+  const float mapH = static_cast<float>(MAP_H * TILE);
+  const float wallPad = unitRad + WALL_CLEARANCE_PAD;
+
+  if (!w.isCircleBlocked(base, wallPad) && !isSpotTaken(w, base, unitRad, ignoreId, extraPad)) {
+    out = base;
+    return true;
+  }
+
+  const float step = std::max(14.f, unitRad * 2.f + extraPad);
+  for (int ring = 1; ring <= 12; ring++) {
+    float rad = step * static_cast<float>(ring);
+    int samples = std::max(10, static_cast<int>(std::ceil(TWO_PI * rad / (step * 0.85f))));
+    float bestDist = 1e9f;
+    bool found = false;
+    for (int i = 0; i < samples; i++) {
+      float ang = TWO_PI * static_cast<float>(i) / static_cast<float>(samples);
+      Vec2 cand{base.x + std::cos(ang) * rad, base.y + std::sin(ang) * rad};
+      if (cand.x < wallPad || cand.y < wallPad ||
+          cand.x > mapW - wallPad || cand.y > mapH - wallPad) {
+        continue;
+      }
+      if (w.isCircleBlocked(cand, wallPad)) continue;
+      if (isSpotTaken(w, cand, unitRad, ignoreId, extraPad)) continue;
+      float d = dist(center, cand);
+      if (d < bestDist) {
+        bestDist = d;
+        out = cand;
+        found = true;
+      }
+    }
+    if (found) return true;
+  }
+  return false;
+}
+
+}  // namespace
+
+bool World::isCircleBlocked(Vec2 pos, float rad) const {
+  const float mapW = static_cast<float>(MAP_W * TILE);
+  const float mapH = static_cast<float>(MAP_H * TILE);
+  if (pos.x < rad || pos.y < rad || pos.x > mapW - rad || pos.y > mapH - rad) {
+    return true;
+  }
+  int x0 = tileOf(pos.x - rad);
+  int x1 = tileOf(pos.x + rad);
+  int y0 = tileOf(pos.y - rad);
+  int y1 = tileOf(pos.y + rad);
+  float r2 = rad * rad;
+  for (int ty = y0; ty <= y1; ty++) {
+    for (int tx = x0; tx <= x1; tx++) {
+      if (!isBlocked(tx, ty)) continue;
+      float rx0 = static_cast<float>(tx * TILE);
+      float ry0 = static_cast<float>(ty * TILE);
+      float cx = std::clamp(pos.x, rx0, rx0 + TILE);
+      float cy = std::clamp(pos.y, ry0, ry0 + TILE);
+      float dx = pos.x - cx;
+      float dy = pos.y - cy;
+      if (dx * dx + dy * dy < r2) return true;
+    }
+  }
+  return false;
+}
+
+void World::resolveWallOverlap(Entity& e) const {
+  float rad = unitRadius(e.kind);
+  const float mapW = static_cast<float>(MAP_W * TILE);
+  const float mapH = static_cast<float>(MAP_H * TILE);
+  e.pos.x = std::clamp(e.pos.x, rad, mapW - rad);
+  e.pos.y = std::clamp(e.pos.y, rad, mapH - rad);
+
+  for (int pass = 0; pass < 2; pass++) {
+    int x0 = std::max(0, tileOf(e.pos.x - rad));
+    int x1 = std::min(MAP_W - 1, tileOf(e.pos.x + rad));
+    int y0 = std::max(0, tileOf(e.pos.y - rad));
+    int y1 = std::min(MAP_H - 1, tileOf(e.pos.y + rad));
+    for (int ty = y0; ty <= y1; ty++) {
+      for (int tx = x0; tx <= x1; tx++) {
+        if (!isBlocked(tx, ty)) continue;
+        float rx0 = static_cast<float>(tx * TILE);
+        float ry0 = static_cast<float>(ty * TILE);
+        float rx1 = rx0 + TILE;
+        float ry1 = ry0 + TILE;
+        float cx = std::clamp(e.pos.x, rx0, rx1);
+        float cy = std::clamp(e.pos.y, ry0, ry1);
+        float dx = e.pos.x - cx;
+        float dy = e.pos.y - cy;
+        float d2 = dx * dx + dy * dy;
+        if (d2 >= rad * rad) continue;
+        if (d2 > 0.0001f) {
+          float d = std::sqrt(d2);
+          float push = (rad - d) + 0.05f;
+          e.pos.x += (dx / d) * push;
+          e.pos.y += (dy / d) * push;
+        } else {
+          float dl = e.pos.x - rx0;
+          float dr = rx1 - e.pos.x;
+          float dt = e.pos.y - ry0;
+          float db = ry1 - e.pos.y;
+          float m = std::min({dl, dr, dt, db});
+          if (m == dl) e.pos.x = rx0 - rad - 0.1f;
+          else if (m == dr) e.pos.x = rx1 + rad + 0.1f;
+          else if (m == dt) e.pos.y = ry0 - rad - 0.1f;
+          else e.pos.y = ry1 + rad + 0.1f;
+        }
+      }
+    }
+    e.pos.x = std::clamp(e.pos.x, rad, mapW - rad);
+    e.pos.y = std::clamp(e.pos.y, rad, mapH - rad);
+  }
+}
+
+void World::resolveUnitOverlaps(float dt) {
+  const size_t n = unitIds.size();
+  if (n < 2) return;
+  const float maxStepPerPass = 120.f * std::max(dt, 0.001f);
+
+  for (int pass = 0; pass < 3; pass++) {
+    bool anyMoved = false;
+    for (size_t i = 0; i < n; i++) {
+      Entity* a = get(unitIds[i]);
+      if (!a || !a->alive) continue;
+      float ra = unitRadius(a->kind);
+
+      for (size_t j = i + 1; j < n; j++) {
+        Entity* b = get(unitIds[j]);
+        if (!b || !b->alive) continue;
+
+        if (a->team == b->team && (isEcoTransit(*a) || isEcoTransit(*b))) continue;
+
+        float rb = unitRadius(b->kind);
+        bool aStat = isStationaryUnit(*a);
+        bool bStat = isStationaryUnit(*b);
+        bool aLock = isWorkingLocked(*a);
+        bool bLock = isWorkingLocked(*b);
+
+        float pad = 0.f;
+        if (a->team == b->team) {
+          if (aStat && bStat) {
+            pad = (aLock && bLock) ? 0.5f : IDLE_SEPARATION_PAD;
+          } else {
+            pad = 1.5f;
+          }
+        }
+        float minD = ra + rb + pad;
+
+        Vec2 diff = b->pos - a->pos;
+        float d2 = diff.x * diff.x + diff.y * diff.y;
+        if (d2 >= minD * minD - 0.01f) continue;
+
+        float d = std::sqrt(d2);
+        Vec2 nrm;
+        if (d > 0.001f) {
+          nrm = diff * (1.f / d);
+        } else {
+          float ang = static_cast<float>((a->id * 73 + b->id * 37) % 360) * (TWO_PI / 360.f);
+          nrm = {std::cos(ang), std::sin(ang)};
+          d = 0.f;
+        }
+
+        float pen = minD - d;
+        float wa = 0.5f, wb = 0.5f;
+        if (aLock && !bLock) { wa = 0.f; wb = 1.f; }
+        else if (bLock && !aLock) { wa = 1.f; wb = 0.f; }
+        else if (aStat && !bStat) { wa = 0.25f; wb = 0.75f; }
+        else if (bStat && !aStat) { wa = 0.75f; wb = 0.25f; }
+
+        float pushA = std::min(pen * wa, maxStepPerPass);
+        float pushB = std::min(pen * wb, maxStepPerPass);
+
+        if (pushA > 0.01f) {
+          Vec2 prev = a->pos;
+          a->pos = a->pos - nrm * pushA;
+          resolveWallOverlap(*a);
+          if (isBlocked(tileOf(a->pos.x), tileOf(a->pos.y))) a->pos = prev;
+          else anyMoved = true;
+        }
+        if (pushB > 0.01f) {
+          Vec2 prev = b->pos;
+          b->pos = b->pos + nrm * pushB;
+          resolveWallOverlap(*b);
+          if (isBlocked(tileOf(b->pos.x), tileOf(b->pos.y))) b->pos = prev;
+          else anyMoved = true;
+        }
+      }
+    }
+    if (!anyMoved) break;
+  }
+}
+
+bool World::isUnitOverlapping(Vec2 pos, float radius, int ignoreId) const {
+  for (int id : unitIds) {
+    if (id == ignoreId) continue;
+    const Entity* o = get(id);
+    if (!o || !o->alive) continue;
+    float minD = radius + unitRadius(o->kind);
+    Vec2 d = pos - o->pos;
+    if (d.x * d.x + d.y * d.y < minD * minD - 0.05f) return true;
+  }
+  return false;
+}
+
+bool World::isOverlappingStationaryUnit(Vec2 pos, float radius, int ignoreId) const {
+  for (int id : unitIds) {
+    if (id == ignoreId) continue;
+    const Entity* o = get(id);
+    if (!o || !o->alive || !isStationaryUnit(*o)) continue;
+    float minD = radius + unitRadius(o->kind);
+    Vec2 d = pos - o->pos;
+    if (d.x * d.x + d.y * d.y < minD * minD - 0.05f) return true;
+  }
+  return false;
+}
+
+bool World::isSpotReservedOrOccupied(Vec2 pos, float radius, int ignoreId) const {
+  return isSpotTaken(*this, pos, radius, ignoreId, 2.0f);
+}
+
+float World::worstOverlap(const Entity& mover, Vec2 pos) const {
+  float myRad = unitRadius(mover.kind);
+  float worst = 0.f;
+  for (int id : unitIds) {
+    if (id == mover.id) continue;
+    const Entity* o = get(id);
+    if (!o || !o->alive || !unitsCollide(mover, *o)) continue;
+    float minD = myRad + unitRadius(o->kind);
+    float d = dist(pos, o->pos);
+    if (d < minD) worst = std::max(worst, minD - d);
+  }
+  return worst;
+}
+
+bool World::moveUnitWithCollision(Entity& e, Vec2 delta) {
+  float stepLen = len(delta);
+  if (stepLen < 0.0001f) return true;
+
+  float myRad = unitRadius(e.kind);
+  float curWall = wallPenetration(*this, e.pos, myRad);
+  float curUnit = worstOverlap(e, e.pos);
+
+  auto wallOk = [&](Vec2 p) -> bool {
+    float wp = wallPenetration(*this, p, myRad);
+    if (wp <= 0.02f) return true;
+    return curWall > 0.02f && wp < curWall - 0.005f;
+  };
+
+  auto validStrict = [&](Vec2 p) -> bool {
+    if (!wallOk(p)) return false;
+    float ov = worstOverlap(e, p);
+    if (ov <= 0.05f) return true;
+    return curUnit > 0.05f && ov < curUnit - 0.01f;
+  };
+
+  Vec2 direct = e.pos + delta;
+  if (validStrict(direct)) {
+    e.pos = direct;
+    return true;
+  }
+
+  // Glissement le long des murs / bâtiments
+  if (!wallOk(direct)) {
+    Vec2 sx{e.pos.x + delta.x, e.pos.y};
+    Vec2 sy{e.pos.x, e.pos.y + delta.y};
+    if (std::abs(delta.x) >= std::abs(delta.y)) {
+      if (std::abs(delta.x) > 0.01f && validStrict(sx)) { e.pos = sx; return true; }
+      if (std::abs(delta.y) > 0.01f && validStrict(sy)) { e.pos = sy; return true; }
+    } else {
+      if (std::abs(delta.y) > 0.01f && validStrict(sy)) { e.pos = sy; return true; }
+      if (std::abs(delta.x) > 0.01f && validStrict(sx)) { e.pos = sx; return true; }
+    }
+    if (std::abs(delta.x) > 0.01f && wallOk(sx) && worstOverlap(e, sx) <= 3.5f) {
+      e.pos = sx;
+      return true;
+    }
+    if (std::abs(delta.y) > 0.01f && wallOk(sy) && worstOverlap(e, sy) <= 3.5f) {
+      e.pos = sy;
+      return true;
+    }
+  }
+
+  // Glissement tangentiel autour de l'unité qui bloque (avec côté persistant)
+  const Entity* blocker = nullptr;
+  float bestPen = 0.f;
+  for (int id : unitIds) {
+    if (id == e.id) continue;
+    const Entity* o = get(id);
+    if (!o || !o->alive || !unitsCollide(e, *o)) continue;
+    float minD = myRad + unitRadius(o->kind);
+    float d = dist(direct, o->pos);
+    if (d < minD && (minD - d) > bestPen) {
+      bestPen = minD - d;
+      blocker = o;
+    }
+  }
+
+  if (blocker) {
+    Vec2 dir = delta * (1.f / stepLen);
+    Vec2 diff = e.pos - blocker->pos;
+    float dl = len(diff);
+    Vec2 n = (dl > 0.001f) ? (diff * (1.f / dl)) : Vec2{-dir.x, -dir.y};
+
+    int side = e.move.avoidSide;
+    if (side == 0) {
+      Vec2 tLeft{-n.y, n.x};
+      Vec2 tRight{n.y, -n.x};
+      Vec2 worldRight{-dir.y, dir.x};
+      side = (tRight.x * worldRight.x + tRight.y * worldRight.y >
+              tLeft.x * worldRight.x + tLeft.y * worldRight.y)
+                 ? -1
+                 : 1;
+      e.move.avoidSide = static_cast<int8_t>(side);
+      e.move.avoidTimer = 0.45f;
+    }
+
+    Vec2 tPref = (side > 0) ? Vec2{-n.y, n.x} : Vec2{n.y, -n.x};
+    Vec2 tOther = {-tPref.x, -tPref.y};
+
+    const Vec2 candidates[4] = {
+        e.pos + tPref * stepLen,
+        e.pos + (tPref * 0.85f + n * 0.25f) * stepLen,
+        e.pos + tOther * stepLen,
+        e.pos + (tOther * 0.85f + n * 0.25f) * stepLen,
+    };
+    for (int i = 0; i < 4; i++) {
+      if (validStrict(candidates[i])) {
+        if (i >= 2) {
+          e.move.avoidSide = static_cast<int8_t>(-side);
+          e.move.avoidTimer = 0.45f;
+        }
+        e.pos = candidates[i];
+        return true;
+      }
+    }
+
+    // Tolérance souple contre les alliés pour éviter le blocage complet dans un goulet
+    if (blocker->team == e.team && !isWorkingLocked(*blocker) && wallOk(direct) &&
+        worstOverlap(e, direct) <= 3.5f) {
+      e.pos = direct;
+      return true;
+    }
+  }
+
+  Vec2 half = e.pos + delta * 0.5f;
+  if (validStrict(half)) {
+    e.pos = half;
+    return true;
+  }
+
+  return false;
+}
+
+bool World::findSpawnPos(const Entity& b, Vec2 prefer, Vec2& out, float unitRad) const {
+  int n = stats(b.kind).tiles;
+  const Vec2 offsets[5] = {{0.f, 0.f}, {-7.f, -7.f}, {7.f, -7.f}, {-7.f, 7.f}, {7.f, 7.f}};
+  for (int r = 1; r <= 12; r++) {
+    float best = 1e9f;
+    bool found = false;
+    for (int y = b.bld.ty - r; y < b.bld.ty + n + r; y++) {
+      for (int x = b.bld.tx - r; x < b.bld.tx + n + r; x++) {
+        bool inner = x >= b.bld.tx - r + 1 && x < b.bld.tx + n + r - 1 &&
+                     y >= b.bld.ty - r + 1 && y < b.bld.ty + n + r - 1;
+        if (inner || isBlocked(x, y)) continue;
+        Vec2 tc = tileCenter(x, y);
+        for (const Vec2& off : offsets) {
+          Vec2 cand = tc + off;
+          if (isCircleBlocked(cand, unitRad)) continue;
+          if (isUnitOverlapping(cand, unitRad + 1.5f, -1)) continue;
+          float d = dist(prefer, cand);
+          if (d < best) {
+            best = d;
+            out = cand;
+            found = true;
+          }
+        }
+      }
+    }
+    if (found) return true;
+  }
+  return nearestFreeAround(b, prefer, out);
+}
+
+bool World::findUnoccupiedNear(Vec2 near, float unitRad, int ignoreId, Vec2& out) const {
+  int cx = std::clamp(tileOf(near.x), 0, MAP_W - 1);
+  int cy = std::clamp(tileOf(near.y), 0, MAP_H - 1);
+  const Vec2 offsets[5] = {{0.f, 0.f}, {-7.f, -7.f}, {7.f, -7.f}, {-7.f, 7.f}, {7.f, 7.f}};
+  for (int r = 0; r <= 10; r++) {
+    float best = 1e9f;
+    bool found = false;
+    for (int y = cy - r; y <= cy + r; y++) {
+      for (int x = cx - r; x <= cx + r; x++) {
+        if (std::max(std::abs(x - cx), std::abs(y - cy)) != r || isBlocked(x, y)) continue;
+        Vec2 tc = tileCenter(x, y);
+        for (const Vec2& off : offsets) {
+          Vec2 cand = tc + off;
+          if (isCircleBlocked(cand, unitRad)) continue;
+          if (isUnitOverlapping(cand, unitRad + 1.5f, ignoreId)) continue;
+          float d = dist(near, cand);
+          if (d < best) {
+            best = d;
+            out = cand;
+            found = true;
+          }
+        }
+      }
+    }
+    if (found) return true;
+  }
+  return false;
+}
+
+bool World::findFreeSpotNear(Vec2 center, float unitRad, int ignoreId, Vec2& out) const {
+  const float wallPad = unitRad + WALL_CLEARANCE_PAD;
+  Vec2 base{std::clamp(center.x, wallPad, static_cast<float>(MAP_W * TILE) - wallPad),
+            std::clamp(center.y, wallPad, static_cast<float>(MAP_H * TILE) - wallPad)};
+  if (isBlocked(tileOf(base.x), tileOf(base.y))) {
+    int fx = 0, fy = 0;
+    if (!nearestFree(tileOf(base.x), tileOf(base.y), base, fx, fy)) return false;
+    base = tileCenter(fx, fy);
+  }
+
+  // 1er essai : espacement confortable (ex. 24 px entre archers autour d'un drapeau de ralliement)
+  if (findFreeSpotWithPad(*this, base, center, unitRad, ignoreId, RALLY_SPACING_PAD, out)) {
+    return true;
+  }
+  // 2e essai : zone serrée, repli vers espacement compact
+  if (findFreeSpotWithPad(*this, base, center, unitRad, ignoreId, 3.0f, out)) {
+    return true;
+  }
+  return findUnoccupiedNear(base, unitRad, ignoreId, out);
+}
+
+bool World::hasAdjacentFreeTile(const Entity& t) const {
+  int n = stats(t.kind).tiles;
+  for (int y = t.bld.ty - 1; y <= t.bld.ty + n; y++) {
+    for (int x = t.bld.tx - 1; x <= t.bld.tx + n; x++) {
+      if (x >= t.bld.tx && x < t.bld.tx + n && y >= t.bld.ty && y < t.bld.ty + n) continue;
+      if (!isBlocked(x, y)) return true;
+    }
+  }
+  return false;
+}
+
+bool World::findWorkSpotAround(const Entity& t, const Entity& worker, Vec2& out) const {
+  int n = stats(t.kind).tiles;
+  float bx0 = static_cast<float>(t.bld.tx * TILE);
+  float by0 = static_cast<float>(t.bld.ty * TILE);
+  float bx1 = static_cast<float>((t.bld.tx + n) * TILE);
+  float by1 = static_cast<float>((t.bld.ty + n) * TILE);
+  float wRad = unitRadius(worker.kind);
+
+  const Vec2 offsets[5] = {{-8.f, -8.f}, {8.f, -8.f}, {-8.f, 8.f}, {8.f, 8.f}, {0.f, 0.f}};
+  float bestScore = 1e9f;
+  bool found = false;
+
+  for (int y = t.bld.ty - 1; y <= t.bld.ty + n; y++) {
+    for (int x = t.bld.tx - 1; x <= t.bld.tx + n; x++) {
+      if (x >= t.bld.tx && x < t.bld.tx + n && y >= t.bld.ty && y < t.bld.ty + n) continue;
+      if (isBlocked(x, y)) continue;
+      Vec2 tc = tileCenter(x, y);
+      for (const Vec2& off : offsets) {
+        Vec2 cand = tc + off;
+        if (isBlocked(tileOf(cand.x), tileOf(cand.y))) continue;
+        float cx = std::clamp(cand.x, bx0, bx1);
+        float cy = std::clamp(cand.y, by0, by1);
+        float edgeDist = dist(cand, {cx, cy});
+        if (edgeDist > TILE * 1.12f) continue;
+
+        float penalty = 0.f;
+        if (isOverlappingStationaryUnit(cand, wRad + 1.f, worker.id)) penalty += 600.f;
+        else if (isSpotTaken(*this, cand, wRad, worker.id, 1.5f)) penalty += 350.f;
+
+        float sc = dist(worker.pos, cand) + edgeDist * 0.35f + penalty;
+        if (sc < bestScore) {
+          bestScore = sc;
+          out = cand;
+          found = true;
+        }
+      }
+    }
+  }
+  return found;
+}
+
+bool World::followPath(Entity& e, float dt) {
+  float move = stats(e.kind).speed * dt;
+  float wantedDist = move;
+  float movedDist = 0.f;
+  float myRad = unitRadius(e.kind);
+
+  while (move > 0.f && e.move.pathIdx < e.move.path.size()) {
+    Vec2 targetPt = e.move.path[e.move.pathIdx];
+    Vec2 d = targetPt - e.pos;
+    float l = len(d);
+    bool isLast = (e.move.pathIdx + 1 == e.move.path.size());
+    float arriveEps = isLast ? 2.5f : 7.5f;
+    if (l <= arriveEps) {
+      e.move.pathIdx++;
+      continue;
+    }
+
+    Vec2 seekDir = d * (1.f / l);
+    Vec2 steerDir = seekDir;
+
+    // Évitement local lissé (désactivé pour les ouvriers en trajet éco pour préserver la fluidité)
+    if (!isEcoTransit(e)) {
+      Vec2 avoid{0.f, 0.f};
+      for (int id : unitIds) {
+        if (id == e.id) continue;
+        const Entity* o = get(id);
+        if (!o || !o->alive || !unitsCollide(e, *o)) continue;
+        Vec2 diff = e.pos - o->pos;
+        float od = len(diff);
+        float sep = myRad + unitRadius(o->kind) + 4.0f;
+        float sense = sep + 12.0f;
+        if (od >= sense || od < 0.001f) continue;
+
+        Vec2 n = diff * (1.f / od);
+        float proximity = 1.f - (od / sense);
+        if (od < sep) {
+          avoid = avoid + n * (1.1f * (1.f - od / sep));
+        }
+
+        float inFront = -(n.x * seekDir.x + n.y * seekDir.y);
+        if (inFront > 0.25f && (!isLast || l > sep + 6.f)) {
+          int side = e.move.avoidSide;
+          if (side == 0) {
+            Vec2 tLeft{-n.y, n.x};
+            Vec2 tRight{n.y, -n.x};
+            Vec2 worldRight{-seekDir.y, seekDir.x};
+            float scoreL = tLeft.x * worldRight.x + tLeft.y * worldRight.y;
+            float scoreR = tRight.x * worldRight.x + tRight.y * worldRight.y;
+            side = (scoreR > scoreL) ? -1 : 1;
+            Vec2 probeT = (side > 0) ? tLeft : tRight;
+            if (isCircleBlocked(e.pos + probeT * 10.f, myRad)) side = -side;
+            e.move.avoidSide = static_cast<int8_t>(side);
+            e.move.avoidTimer = 0.55f;
+          }
+          Vec2 t = (side > 0) ? Vec2{-n.y, n.x} : Vec2{n.y, -n.x};
+          avoid = avoid + t * (0.95f * proximity * (0.4f + inFront));
+        }
+      }
+
+      float aLen = len(avoid);
+      if (aLen > 0.001f) {
+        if (aLen > 1.25f) avoid = avoid * (1.25f / aLen);
+        Vec2 comb = seekDir + avoid;
+        float cLen = len(comb);
+        if (cLen > 0.05f) steerDir = comb * (1.f / cLen);
+      }
+    }
+
+    float step = std::min(move, l);
+    Vec2 before = e.pos;
+    bool ok = moveUnitWithCollision(e, steerDir * step);
+    float actual = dist(before, e.pos);
+    movedDist += actual;
+
+    if (!ok || actual < step * 0.15f) {
+      e.move.stuckTimer += dt;
+      return false;
+    }
+    if (dist(e.pos, targetPt) <= arriveEps) {
+      e.move.pathIdx++;
+    }
+    move -= step;
+  }
+
+  if (wantedDist > 0.f && movedDist >= wantedDist * 0.45f) {
+    e.move.stuckTimer = std::max(0.f, e.move.stuckTimer - dt * 2.f);
+  }
+  return e.move.pathIdx >= e.move.path.size();
+}
+
+void World::pathToEntity(Entity& e, const Entity& t) {
+  Vec2 goal = t.pos;
+  if (e.kind == Kind::Worker &&
+      (e.order == Order::Build || e.order == Order::Deconstruct || e.order == Order::Repair || isResourceNode(t))) {
+    if (!findWorkSpotAround(t, e, goal)) {
+      if (isBlockingStructure(t)) {
+        e.move.dest = t.pos;
+        e.move.path.clear();
+        e.move.pathIdx = 0;
+        return;
+      }
+      goal = t.pos;
+    }
+  } else if (isBlockingStructure(t)) {
+    if (!nearestFreeAround(t, e.pos, goal)) {
+      e.move.dest = t.pos;
+      e.move.path.clear();
+      e.move.pathIdx = 0;
+      return;
+    }
+  }
+  e.move.dest = goal;
+  e.move.path = findPathEx(e.pos, goal, true);
+  e.move.pathIdx = 0;
+}
+
+void World::moveToward(Entity& e, const Entity& t, float dt) {
+  if (e.move.pathIdx >= e.move.path.size()) {
+    if (e.move.repath <= 0.f) {
+      e.move.repath = 0.45f;
+      pathToEntity(e, t);
+    }
+  } else if (e.move.repath <= 0.f && !isStructure(t)) {
+    e.move.repath = 0.45f;
+    pathToEntity(e, t);
+    
+  } else if (e.move.stuckTimer > 0.6f) {
+    e.move.stuckTimer = 0.f;
+    e.move.repath = 0.45f;
+    e.move.avoidSide = (e.move.avoidSide >= 0) ? -1 : 1;
+    e.move.avoidTimer = 0.7f;
+    pathToEntity(e, t);
+  }
+  followPath(e, dt);
+}
+
+float World::reachDist(const Entity& u, const Entity& t) const {
+  if (isStructure(u) && isStructure(t)) {
+    int un = stats(u.kind).tiles;
+    int tn = stats(t.kind).tiles;
+    float ux0 = static_cast<float>(u.bld.tx * TILE);
+    float uy0 = static_cast<float>(u.bld.ty * TILE);
+    float ux1 = static_cast<float>((u.bld.tx + un) * TILE);
+    float uy1 = static_cast<float>((u.bld.ty + un) * TILE);
+    float tx0 = static_cast<float>(t.bld.tx * TILE);
+    float ty0 = static_cast<float>(t.bld.ty * TILE);
+    float tx1 = static_cast<float>((t.bld.tx + tn) * TILE);
+    float ty1 = static_cast<float>((t.bld.ty + tn) * TILE);
+    float dx = std::max({0.f, tx0 - ux1, ux0 - tx1});
+    float dy = std::max({0.f, ty0 - uy1, uy0 - ty1});
+    return std::sqrt(dx * dx + dy * dy);
+  }
+  if (isStructure(t)) {
+    int n = stats(t.kind).tiles;
+    float x0 = static_cast<float>(t.bld.tx * TILE);
+    float y0 = static_cast<float>(t.bld.ty * TILE);
+    float cx = std::clamp(u.pos.x, x0, x0 + n * TILE);
+    float cy = std::clamp(u.pos.y, y0, y0 + n * TILE);
+    return dist(u.pos, {cx, cy});
+  }
+  return std::max(0.f, dist(u.pos, t.pos) - 8.f);
+}
+
+==================== C:\Users\Djahnis\Downloads\mini_rts\src\sim\Combat.cpp ====================
+#include "sim/Game.h"
+
+#include <algorithm>
+
+using namespace Balance;
+
+namespace {
+
+float tagMultiplier(const Stats& attacker, uint32_t targetTags) {
+  if (targetTags & uint32_t(UnitTag::HeavyInfantry)) return attacker.multipliers.vsHeavyInf;
+  if (targetTags & uint32_t(UnitTag::LightInfantry)) return attacker.multipliers.vsLightInf;
+  if (targetTags & uint32_t(UnitTag::HeavyCavalry)) return attacker.multipliers.vsHeavyCav;
+  if (targetTags & uint32_t(UnitTag::LightCavalry)) return attacker.multipliers.vsLightCav;
+  if (targetTags & uint32_t(UnitTag::Artillery)) return attacker.multipliers.vsArtillery;
+  if (targetTags & uint32_t(UnitTag::Building)) return attacker.multipliers.vsBuilding;
+  return 1.f;
+}
+
+float effectiveDamage(const Entity& attacker, const Entity& target, int attackerTech, int targetTech) {
+  const Stats as = effectiveStats(attacker, attackerTech);
+  const Stats ts = effectiveStats(target, targetTech);
+  float base = as.damage * tagMultiplier(as, ts.tags);
+  return std::max(1.f, base - ts.armor);
+}
+
+void pathAttackMove(World& w, Entity& e) {
+  bool reached = false;
+  e.move.path = w.findPathEx(e.pos, e.move.dest, true, &reached);
+  e.move.pathIdx = 0;
+  if (!reached && !e.move.path.empty()) {
+    e.move.dest = e.move.path.back();
+    e.move.attackMoveDest = e.move.dest;
+  }
+}
+
+}  // namespace
+
+void World::orderAttack(Entity& e, int target, bool aut, bool keepAttackMove) {
+  releaseFarmSlot(e);
+  if (!keepAttackMove) {
+    e.move.attackMove = false;
+    e.move.queue.clear();
+  }
+  e.order = Order::Attack;
+  e.target = target;
+  e.combat.autoTarget = aut;
+  e.move.repath = 0.f;
+  e.move.stuckTimer = 0.f;
+  e.move.path.clear();
+  e.move.pathIdx = 0;
+}
+
+void World::orderAttackMove(Entity& e, Vec2 d, bool append) {
+  if (stats(e.kind).damage <= 0.f) {
+    orderMove(e, d, append);
+    return;
+  }
+  if (append && e.order != Order::None) {
+    e.move.queue.push_back({Order::AttackMove, d});
+    return;
+  }
+  if (!append) e.move.queue.clear();
+  releaseFarmSlot(e);
+  e.order = Order::AttackMove;
+  e.target = -1;
+  e.move.attackMove = true;
+  e.move.attackMoveDest = d;
+  e.move.dest = d;
+  e.move.repath = 0.f;
+  e.move.stuckTimer = 0.f;
+  pathAttackMove(*this, e);
+  e.combat.scanTimer = 0.f;
+}
+
+int World::findEnemy(Vec2 p, int team, float radius, int mode) const {
+  if (mode == 0) {
+    int u = findEnemy(p, team, radius, 1);
+    return u >= 0 ? u : findEnemy(p, team, radius, 2);
+  }
+  int best = -1;
+  float bd = radius;
+  auto scan = [&](const std::vector<int>& ids) {
+    for (int id : ids) {
+      const Entity* o = get(id);
+      if (!o || !o->alive || o->team < 0 || o->team == team) continue;
+      bool st = isStructure(*o);
+      float d = dist(p, o->pos) - (st ? stats(o->kind).tiles * TILE * 0.5f : 0.f);
+      if (d < bd) {
+        bd = d;
+        best = o->id;
+      }
+    }
+  };
+  if (mode == 1) {
+    scan(unitIds);
+  } else {
+    scan(buildingIds);
+    scan(farmIds);
+  }
+  return best;
+}
+
+int World::findEnemyInRange(const Entity& attacker, float range) const {
+  int bestUnit = -1;
+  float bestUnitDist = range + 0.001f;
+  for (int id : unitIds) {
+    const Entity* o = get(id);
+    if (!o || !o->alive || o->team < 0 || o->team == attacker.team) continue;
+    float d = isStructure(attacker) ? reachDist(*o, attacker) : reachDist(attacker, *o);
+    if (d <= range && d < bestUnitDist) {
+      bestUnitDist = d;
+      bestUnit = o->id;
+    }
+  }
+  if (bestUnit >= 0) return bestUnit;
+
+  int bestStruct = -1;
+  float bestStructDist = range + 0.001f;
+  auto scanStruct = [&](const std::vector<int>& ids) {
+    for (int id : ids) {
+      const Entity* o = get(id);
+      if (!o || !o->alive || o->team < 0 || o->team == attacker.team) continue;
+      float d = isStructure(attacker) ? reachDist(*o, attacker) : reachDist(attacker, *o);
+      if (d <= range && d < bestStructDist) {
+        bestStructDist = d;
+        bestStruct = o->id;
+      }
+    }
+  };
+  scanStruct(buildingIds);
+  scanStruct(farmIds);
+  return bestStruct;
+}
+
+void World::hurt(Entity& t, float dmg) {
+  if (isStructure(t)) {
+    t.bld.timeSinceDamaged = 0.f;
+    t.bld.repairing = false;
+  }
+  t.hp -= dmg;
+  if (dmg > 0.f) {
+    if (t.team == 0) emitSfx(SfxType::UnderAttack, t.pos, 0, true);
+    else if (t.team == 1) aiOnDamaged(t);
+  }
+  if (t.hp <= 0.f) {
+    t.alive = false;
+    dirtyDead = true;
+  }
+}
+
+void World::updateIdleCombat(Entity& e, float dt) {
+  if (stats(e.kind).damage <= 0.f) return;
+  e.combat.scanTimer -= dt;
+  if (e.combat.scanTimer <= 0.f) {
+    e.combat.scanTimer = 0.3f;
+    int t = findEnemy(e.pos, e.team, stats(e.kind).sight * TILE, 0);
+    if (t >= 0) orderAttack(e, t, true, false);
+  }
+}
+
+void World::updateAttackMove(Entity& e, float dt) {
+  const Stats& s = stats(e.kind);
+  if (s.damage > 0.f) {
+    e.combat.scanTimer -= dt;
+    if (e.combat.scanTimer <= 0.f) {
+      e.combat.scanTimer = 0.2f;
+      int enemy = findEnemy(e.pos, e.team, s.sight * TILE, 0);
+      if (enemy >= 0) {
+        orderAttack(e, enemy, true, true);
+        return;
+      }
+    }
+  }
+
+  bool arrived = followPath(e, dt);
+  bool closeAndStuck = (e.move.stuckTimer > 0.35f && dist(e.pos, e.move.dest) < TILE * 2.2f);
+  if (arrived || closeAndStuck) {
+    if (e.move.queue.empty() && isOverlappingStationaryUnit(e.pos, unitRadius(e.kind), e.id)) {
+      Vec2 alt;
+      if (findFreeSpotNear(e.move.dest, unitRadius(e.kind), e.id, alt) && dist(alt, e.pos) > 2.f) {
+        e.move.dest = alt;
+        e.move.attackMoveDest = alt;
+        pathAttackMove(*this, e);
+        e.move.stuckTimer = 0.f;
+        return;
+      }
+    }
+    e.move.attackMove = false;
+    e.move.stuckTimer = 0.f;
+    if (!popNextQueuedOrder(e)) {
+      e.order = Order::None;
+    }
+  } else if (e.move.stuckTimer > 0.7f) {
+    e.move.stuckTimer = 0.f;
+    if (isSpotReservedOrOccupied(e.move.dest, unitRadius(e.kind), e.id)) {
+      Vec2 alt;
+      if (findFreeSpotNear(e.move.dest, unitRadius(e.kind), e.id, alt)) {
+        e.move.dest = alt;
+        e.move.attackMoveDest = alt;
+      }
+    }
+    pathAttackMove(*this, e);
+  }
+}
+
+void World::updateAttack(Entity& e, float dt) {
+  const Stats& s = stats(e.kind);
+
+  auto finishEngagement = [&]() {
+    if (e.move.attackMove) {
+      int nextEnemy = findEnemy(e.pos, e.team, s.sight * TILE, 0);
+      if (nextEnemy >= 0) {
+        orderAttack(e, nextEnemy, true, true);
+        return;
+      }
+      e.order = Order::AttackMove;
+      e.target = -1;
+      e.move.dest = e.move.attackMoveDest;
+      pathAttackMove(*this, e);
+      e.move.repath = 0.f;
+      e.move.stuckTimer = 0.f;
+      e.combat.scanTimer = 0.15f;
+      return;
+    }
+    if (!popNextQueuedOrder(e)) {
+      e.order = Order::None;
+      e.target = -1;
+    }
+  };
+
+  Entity* t = get(e.target);
+  if (!t || !t->alive || t->team < 0 || t->team == e.team || s.damage <= 0.f) {
+    finishEngagement();
+    return;
+  }
+
+  if (isStructure(*t) && e.combat.autoTarget) {
+    e.combat.scanTimer -= dt;
+    if (e.combat.scanTimer <= 0.f) {
+      e.combat.scanTimer = 0.4f;
+      int u = findEnemy(e.pos, e.team, s.sight * TILE, 1);
+      if (u >= 0) {
+        e.target = u;
+        e.move.path.clear();
+        e.move.pathIdx = 0;
+        e.move.repath = 0.f;
+        t = get(u);
+      }
+    }
+  }
+
+  float d = reachDist(e, *t);
+  if (e.combat.autoTarget && d > s.sight * TILE * 1.8f) {
+    finishEngagement();
+    return;
+  }
+
+  if (d <= s.range) {
+    e.move.path.clear();
+    e.move.pathIdx = 0;
+    e.move.stuckTimer = 0.f;
+    if (e.combat.cooldown <= 0.f) {
+      e.combat.cooldown = s.cooldown;
+      hurt(*t, effectiveDamage(e, *t, teamTech[e.team >= 0 && e.team < 2 ? e.team : 0], teamTech[t->team >= 0 && t->team < 2 ? t->team : 0]));
+      if (s.splashRadius > 0.f) {
+        for (int id : unitIds) {
+          Entity* other=get(id);
+          if(!other||other->id==t->id||!other->alive||other->team<0||other->team==e.team)continue;
+          if(dist(other->pos,t->pos)<=s.splashRadius) hurt(*other,effectiveDamage(e,*other,teamTech[e.team],teamTech[other->team])*0.5f);
+        }
+        for (int id : buildingIds) {
+          Entity* other=get(id);
+          if(!other||!other->alive||other->team<0||other->team==e.team)continue;
+          if(reachDist(*t,*other)<=s.splashRadius) hurt(*other,effectiveDamage(e,*other,teamTech[e.team],teamTech[other->team])*0.5f);
+        }
+      }
+      if (e.kind == Kind::Scout) {
+        addProjectile(e.pos, t->pos, 0.f, 215, 225, 240);
+      } else if (e.kind == Kind::Warrior || e.kind == Kind::Militia || e.kind == Kind::Pikeman || e.kind == Kind::Hussar) {
+        addProjectile(e.pos, t->pos, 0.f, 255, 195, 115);
+        emitSfx(SfxType::MeleeHit, e.pos, e.team, true);
+      } else if (e.kind == Kind::Grenadier || e.kind == Kind::Falconet) {
+        addProjectile(e.pos, t->pos, s.splashRadius, 255, e.kind == Kind::Falconet ? 185 : 150, 70);
+        emitSfx(e.kind == Kind::Falconet ? SfxType::HallCannon : SfxType::MeleeHit, e.pos, e.team, true);
+      } else if (e.kind == Kind::Musketeer || e.kind == Kind::Skirmisher || e.kind == Kind::Dragoon) {
+        addProjectile(e.pos, t->pos, 0.f, 240, 230, 175);
+        emitSfx(SfxType::ArrowShot, e.pos, e.team, true);
+      } else {
+        addProjectile(e.pos, t->pos, 0.f, 240, 230, 175);
+        emitSfx(SfxType::ArrowShot, e.pos, e.team, true);
+      }
+    }
+  } else {
+    moveToward(e, *t, dt);
+  }
+}
+
+void World::updateStructureDefense(Entity& e, float dt) {
+  const Stats s = effectiveStats(e, teamTech[e.team >= 0 && e.team < 2 ? e.team : 0]);
+  if (s.damage <= 0.f) return;
+
+  e.combat.cooldown = std::max(0.f, e.combat.cooldown - dt);
+  if (e.combat.cooldown > 0.f) return;
+
+  int tid = findEnemyInRange(e, s.range);
+  if (tid < 0) return;
+
+  Entity* t = get(tid);
+  if (!t || !t->alive) return;
+
+  e.combat.cooldown = s.cooldown;
+  Vec2 impact = t->pos;
+  hurt(*t, effectiveDamage(e, *t, teamTech[e.team >= 0 && e.team < 2 ? e.team : 0], teamTech[t->team >= 0 && t->team < 2 ? t->team : 0]));
+
+  if (s.splashRadius > 0.f) {
+    for (int id : unitIds) {
+      if (id == t->id) continue;
+      Entity* other = get(id);
+      if (!other || !other->alive || other->team < 0 || other->team == e.team) continue;
+      if (dist(other->pos, impact) <= s.splashRadius) {
+        hurt(*other, effectiveDamage(e, *other, teamTech[e.team >= 0 && e.team < 2 ? e.team : 0], teamTech[other->team >= 0 && other->team < 2 ? other->team : 0]) * 0.5f);
+      }
+    }
+  }
+  addProjectile(e.pos, impact, s.splashRadius, 255, 185, 60);
+  emitSfx(e.kind == Kind::Hall ? SfxType::HallCannon : SfxType::TowerShot, e.pos, e.team, true);
+}
+
+==================== C:\Users\Djahnis\Downloads\mini_rts\src\sim\Economy.cpp ====================
+#include "sim/Game.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+
+using namespace Balance;
+
+// ───────────────────────────── Emplacements de fermes ─────────────────────────────
+void World::syncFarmSlots() {
+  for (int fid : farmIds) {
+    Entity* f = get(fid);
+    if (!f || !f->alive) continue;
+    if (f->bld.progress < 1.f || f->bld.deconstructing || f->bld.selfDestructing) {
+      std::fill(f->bld.farmSlots.begin(), f->bld.farmSlots.end(), -1);
+      continue;
+    }
+    for (int& wid : f->bld.farmSlots) {
+      if (wid < 0) continue;
+      Entity* w = get(wid);
+      if (!w || !w->alive || w->kind != Kind::Worker ||
+          w->order != Order::Gather || w->target != f->id) {
+        wid = -1;
+      }
+    }
+  }
+}
+
+void World::releaseFarmSlot(const Entity& worker) {
+  if (worker.kind != Kind::Worker) return;
+  for (int fid : farmIds) {
+    Entity* f = get(fid);
+    if (!f || !f->alive) continue;
+    for (int& wid : f->bld.farmSlots) {
+      if (wid == worker.id) wid = -1;
+    }
+  }
+}
+
+int World::getFarmSlot(const Entity& farm, int workerId) const {
+  for (size_t s = 0; s < farm.bld.farmSlots.size(); s++) {
+    if (farm.bld.farmSlots[s] == workerId) return static_cast<int>(s);
+  }
+  return -1;
+}
+
+int World::claimFarmSlot(Entity& farm, int workerId) {
+  if (farm.kind != Kind::Farm || farm.bld.progress < 1.f ||
+      farm.bld.deconstructing || farm.bld.selfDestructing) return -1;
+  int existing = getFarmSlot(farm, workerId);
+  if (existing >= 0) return existing;
+  for (size_t s = 0; s < farm.bld.farmSlots.size(); s++) {
+    if (farm.bld.farmSlots[s] < 0) {
+      farm.bld.farmSlots[s] = workerId;
+      return static_cast<int>(s);
+    }
+  }
+  return -1;
+}
+
+Vec2 World::farmSlotPos(const Entity& farm, int slot) const {
+  if (MAX_FARMERS <= 2) {
+    if (slot == 0) return {(farm.bld.tx + 0.55f) * TILE, (farm.bld.ty + 0.55f) * TILE};
+    return {(farm.bld.tx + 1.45f) * TILE, (farm.bld.ty + 1.45f) * TILE};
+  }
+  int n = stats(farm.kind).tiles;
+  int cols = static_cast<int>(std::ceil(std::sqrt(static_cast<double>(MAX_FARMERS))));
+  int rows = (MAX_FARMERS + cols - 1) / cols;
+  float fx = static_cast<float>(slot % cols + 1) / static_cast<float>(cols + 1);
+  float fy = static_cast<float>(slot / cols + 1) / static_cast<float>(rows + 1);
+  return {(farm.bld.tx + fx * n) * TILE, (farm.bld.ty + fy * n) * TILE};
+}
+
+bool World::isOnFarm(const Entity& u, const Entity& farm) const {
+  int n = stats(farm.kind).tiles;
+  float x0 = farm.bld.tx * TILE + 2.f;
+  float y0 = farm.bld.ty * TILE + 2.f;
+  float x1 = (farm.bld.tx + n) * TILE - 2.f;
+  float y1 = (farm.bld.ty + n) * TILE - 2.f;
+  return u.pos.x >= x0 && u.pos.x <= x1 && u.pos.y >= y0 && u.pos.y <= y1;
+}
+
+// ───────────────────────────── Ordres économiques & ralliement ─────────────────────────────
+bool World::orderGather(Entity& e, int nodeId) {
+  Entity* node = get(nodeId);
+  if (!node || !node->alive || !isGatherableFor(*node, e.team)) return false;
+
+  if (node->kind == Kind::Tree && !hasAdjacentFreeTile(*node)) {
+    int alt = nearestReachableTree(e.pos, node->pos, e.id, node->id);
+    if (alt < 0) return false;
+    nodeId = alt;
+    node = get(nodeId);
+  }
+
+  int farmSlot = -1;
+  if (node->kind == Kind::Farm) {
+    if (node->bld.progress < 1.f) return false;
+    farmSlot = getFarmSlot(*node, e.id);
+    if (farmSlot < 0) {
+      bool hasFree = false;
+      for (int wid : node->bld.farmSlots) {
+        if (wid < 0) { hasFree = true; break; }
+      }
+      if (!hasFree) return false;
+      releaseFarmSlot(e);
+      farmSlot = claimFarmSlot(*node, e.id);
+      if (farmSlot < 0) return false;
+    }
+  } else {
+    releaseFarmSlot(e);
+  }
+
+  Res newRes = resourceOf(node->kind);
+  if (e.gather.carried > 0 && e.gather.carriedType != newRes) {
+    e.gather.carried = 0;
+  }
+  e.gather.carriedType = newRes;
+  e.order = Order::Gather;
+  e.target = nodeId;
+  e.move.attackMove = false;
+  e.move.queue.clear();
+  e.gather.phase = e.gather.carried >= CARRY_CAP ? GatherPhase::Returning : GatherPhase::GoingToNode;
+  e.move.repath = 0.35f;
+  e.move.stuckTimer = 0.f;
+  e.move.path.clear();
+  e.move.pathIdx = 0;
+
+  if (e.gather.phase == GatherPhase::GoingToNode) {
+    if (node->kind == Kind::Farm) {
+      e.move.dest = farmSlotPos(*node, farmSlot);
+      e.move.path = findPath(e.pos, e.move.dest);
+    } else {
+      pathToEntity(e, *node);
+    }
+  }
+  return true;
+}
+
+void World::orderBuild(Entity& e, int buildingId) {
+  releaseFarmSlot(e);
+  e.move.attackMove = false;
+  e.move.queue.clear();
+
+  Entity* b = get(buildingId);
+  if (!b || !b->alive || b->team != e.team || !isOwnedStructure(*b)) {
+    e.order = Order::None;
+    e.target = -1;
+    return;
+  }
+  if (b->bld.deconstructing) {
+    orderDeconstruct(e, buildingId);
+    return;
+  }
+  if (b->bld.progress >= 1.f) {
+    if (b->kind == Kind::Farm && !b->bld.selfDestructing) orderGather(e, b->id);
+    else { e.order = Order::None; e.target = -1; }
+    return;
+  }
+
+  e.order = Order::Build;
+  e.target = buildingId;
+  e.gather.timer = 0.f;
+  e.move.repath = 0.35f;
+  e.move.stuckTimer = 0.f;
+  e.move.path.clear();
+  e.move.pathIdx = 0;
+  pathToEntity(e, *b);
+}
+
+void World::orderDeconstruct(Entity& e, int buildingId) {
+  releaseFarmSlot(e);
+  e.move.attackMove = false;
+  e.move.queue.clear();
+
+  Entity* b = get(buildingId);
+  if (!b || !b->alive || b->team != e.team || !isOwnedStructure(*b) ||
+      b->bld.progress < 1.f || !b->bld.deconstructing) {
+    e.order = Order::None;
+    e.target = -1;
+    return;
+  }
+
+  e.order = Order::Deconstruct;
+  e.target = buildingId;
+  e.gather.timer = 0.f;
+  e.move.repath = 0.35f;
+  e.move.stuckTimer = 0.f;
+  e.move.path.clear();
+  e.move.pathIdx = 0;
+  pathToEntity(e, *b);
+}
+
+bool World::startDeconstruct(Entity& b) {
+  if (!b.alive || !isOwnedStructure(b) || b.bld.progress < 1.f || b.bld.deconstructing) {
+    return false;
+  }
+  if (b.bld.upgrading) cancelBuildingUpgrade(b);
+  b.bld.deconstructing = true;
+  b.bld.selfDestructing = false;
+  b.bld.selfDestructTimer = 0.f;
+
+  // Rembourse à 100 % la file de production en cours
+  if (!b.bld.queue.empty()) {
+    for (Kind k : b.bld.queue) {
+      const Cost& uc = stats(k).cost;
+      addRes(b.team, Res::Food, uc.food);
+      addRes(b.team, Res::Wood, uc.wood);
+      addRes(b.team, Res::Gold, uc.gold);
+    }
+    b.bld.queue.clear();
+    b.bld.trainTimer = 0.f;
+  }
+  b.rally.active = false;
+  b.rally.targetId = -1;
+  std::fill(b.bld.farmSlots.begin(), b.bld.farmSlots.end(), -1);
+  if (b.team == 0) emitSfx(SfxType::OrderBuild, b.pos, 0, true);
+
+  // Envoie automatiquement l'ouvrier le plus proche (inactif en priorité, sinon récolteur)
+  int bestIdle = -1;
+  float bdIdle = 1e9f;
+  int bestGather = -1;
+  float bdGather = 1e9f;
+  for (int uid : unitIds) {
+    Entity* u = get(uid);
+    if (!u || !u->alive || u->team != b.team || u->kind != Kind::Worker) continue;
+    float d = dist(u->pos, b.pos);
+    if (u->order == Order::None && d < bdIdle) {
+      bdIdle = d;
+      bestIdle = uid;
+    } else if (u->order == Order::Gather && d < bdGather) {
+      bdGather = d;
+      bestGather = uid;
+    }
+  }
+  int pick = (bestIdle >= 0) ? bestIdle : bestGather;
+  if (pick >= 0) {
+    if (Entity* u = get(pick)) orderDeconstruct(*u, b.id);
+  }
+  return true;
+}
+
+bool World::cancelDeconstruct(Entity& b) {
+  if (!b.alive || !isOwnedStructure(b) || !b.bld.deconstructing) return false;
+  b.bld.deconstructing = false;
+  b.bld.deconstructors = 0;
+  b.bld.displayDeconstructors = 0;
+  if (b.team == 0) emitSfx(SfxType::TrainCancel, b.pos, 0, false);
+  return true;
+}
+
+bool World::startSelfDestruct(Entity& b) {
+  if (!b.alive || !isOwnedStructure(b) || b.bld.selfDestructing) return false;
+  b.bld.selfDestructing = true;
+  b.bld.selfDestructTimer = SELF_DESTRUCT_DELAY;
+  if (b.team == 0) emitSfx(SfxType::UnderAttack, b.pos, 0, false);
+  return true;
+}
+
+bool World::cancelSelfDestruct(Entity& b) {
+  if (!b.alive || !isOwnedStructure(b) || !b.bld.selfDestructing) return false;
+  b.bld.selfDestructing = false;
+  b.bld.selfDestructTimer = 0.f;
+  if (b.team == 0) emitSfx(SfxType::TrainCancel, b.pos, 0, false);
+  return true;
+}
+
+void World::setRallyPoint(Entity& b, Vec2 worldPos, const Entity* clickedTarget) {
+  if (clickedTarget && clickedTarget->id == b.id) {
+    b.rally.active = false;
+    b.rally.targetId = -1;
+    return;
+  }
+  b.rally.active = true;
+  if (clickedTarget && clickedTarget->alive &&
+      (isGatherableFor(*clickedTarget, b.team) ||
+       (clickedTarget->team >= 0 && clickedTarget->team != b.team) ||
+       (clickedTarget->team == b.team && isOwnedStructure(*clickedTarget) &&
+        (clickedTarget->bld.progress < 1.f || clickedTarget->bld.deconstructing)))) {
+    b.rally.targetId = clickedTarget->id;
+    b.rally.pos = clickedTarget->pos;
+  } else {
+    b.rally.targetId = -1;
+    b.rally.pos = worldPos;
+  }
+}
+
+void World::applyRallyToUnit(Entity& u, const Entity& b) {
+  auto moveToFreeRally = [&](Vec2 targetPos) {
+    Vec2 dst;
+    if (!findFreeSpotNear(targetPos, unitRadius(u.kind), u.id, dst)) dst = targetPos;
+    orderMove(u, dst);
+  };
+
+  if (!b.rally.active) {
+    if (u.kind == Kind::Worker) {
+      int f = nearestFreeFarm(u.team, u.pos, u.id, TILE * 10.f);
+      if (f >= 0 && orderGather(u, f)) return;
+      int t = nearestReachableTree(u.pos, u.pos, u.id);
+      if (t >= 0) orderGather(u, t);
+    }
+    return;
+  }
+
+  Entity* rt = (b.rally.targetId >= 0) ? get(b.rally.targetId) : nullptr;
+  if (rt && rt->alive) {
+    if (u.kind == Kind::Worker && isGatherableFor(*rt, u.team)) {
+      int targetId = rt->id;
+      if (rt->kind == Kind::Tree && countWorkersOnTarget(rt->id, u.id) >= 2) {
+        int alt = nearestReachableTree(u.pos, rt->pos, u.id);
+        if (alt >= 0) {
+          const Entity* altTree = get(alt);
+          if (altTree && dist(altTree->pos, rt->pos) <= TILE * 6.f) {
+            targetId = alt;
+          }
+        }
+      }
+      if (orderGather(u, targetId)) return;
+      if (rt->kind == Kind::Farm) {
+        int alt = nearestFreeFarm(u.team, rt->pos, u.id, TILE * 12.f);
+        if (alt >= 0 && orderGather(u, alt)) return;
+      }
+    }
+    if (u.kind == Kind::Worker && rt->team == u.team && isOwnedStructure(*rt)) {
+      if (rt->bld.progress < 1.f) {
+        orderBuild(u, rt->id);
+        return;
+      }
+      if (rt->bld.deconstructing) {
+        orderDeconstruct(u, rt->id);
+        return;
+      }
+    }
+    if (stats(u.kind).damage > 0.f && rt->team >= 0 && rt->team != u.team) {
+      orderAttack(u, rt->id, false);
+      return;
+    }
+    moveToFreeRally(rt->pos);
+    return;
+  }
+
+  if (u.kind == Kind::Worker && b.rally.targetId >= 0) {
+    int nearTree = nearestReachableTree(u.pos, b.rally.pos, u.id);
+    if (nearTree >= 0) {
+      const Entity* nt = get(nearTree);
+      if (nt && dist(nt->pos, b.rally.pos) <= TILE * 5.f && orderGather(u, nearTree)) {
+        return;
+      }
+    }
+  }
+
+  moveToFreeRally(b.rally.pos);
+}
+
+// ───────────────────────────── Recherches de ressources / chantiers ─────────────────────────────
+int World::countWorkersOnTarget(int targetId, int excludeWorkerId) const {
+  int c = 0;
+  for (int id : unitIds) {
+    if (id == excludeWorkerId) continue;
+    const Entity* e = get(id);
+    if (e && e->alive && e->kind == Kind::Worker &&
+        e->order == Order::Gather && e->target == targetId) {
+      c++;
+    }
+  }
+  return c;
+}
+
+int World::nearestMine(Vec2 p) const {
+  int best = -1;
+  float bd = 1e9f;
+  for (int id : mineIds) {
+    const Entity* e = get(id);
+    if (!e || !e->alive || e->bld.resAmount <= 0 || !hasAdjacentFreeTile(*e)) continue;
+    float d = dist(p, e->pos);
+    if (d < bd) {
+      bd = d;
+      best = e->id;
+    }
+  }
+  return best;
+}
+
+int World::nearestTree(Vec2 p, int excludeWorkerId, int ignoreTreeId) const {
+  int best = -1;
+  float bestScore = 1e9f;
+  for (int id : treeIds) {
+    if (id == ignoreTreeId) continue;
+    const Entity* e = get(id);
+    if (!e || !e->alive || e->bld.resAmount <= 0 || !hasAdjacentFreeTile(*e)) continue;
+    int busy = countWorkersOnTarget(e->id, excludeWorkerId);
+    float sc = dist(p, e->pos) + static_cast<float>(busy) * 85.f;
+    if (sc < bestScore) {
+      bestScore = sc;
+      best = e->id;
+    }
+  }
+  return best;
+}
+
+int World::nearestReachableTree(Vec2 from, Vec2 preferNear, int excludeWorkerId, int ignoreTreeId) const {
+  struct Cand {
+    int id;
+    float score;
+  };
+  std::vector<Cand> cands;
+  cands.reserve(64);
+
+  for (int id : treeIds) {
+    if (id == ignoreTreeId) continue;
+    const Entity* e = get(id);
+    if (!e || !e->alive || e->bld.resAmount <= 0 || !hasAdjacentFreeTile(*e)) continue;
+    int busy = countWorkersOnTarget(e->id, excludeWorkerId);
+    float sc = dist(preferNear, e->pos) + static_cast<float>(busy) * 85.f;
+    cands.push_back({e->id, sc});
+  }
+  if (cands.empty()) return -1;
+
+  size_t checkCount = std::min<size_t>(cands.size(), 16);
+  std::partial_sort(cands.begin(), cands.begin() + checkCount, cands.end(),
+                    [](const Cand& a, const Cand& b) { return a.score < b.score; });
+
+  for (size_t i = 0; i < checkCount; i++) {
+    const Entity* tree = get(cands[i].id);
+    if (!tree) continue;
+    float cx = std::clamp(from.x, static_cast<float>(tree->bld.tx * TILE),
+                          static_cast<float>((tree->bld.tx + 1) * TILE));
+    float cy = std::clamp(from.y, static_cast<float>(tree->bld.ty * TILE),
+                          static_cast<float>((tree->bld.ty + 1) * TILE));
+    if (dist(from, {cx, cy}) <= TILE * 1.15f) return tree->id;
+
+    Vec2 goal;
+    if (!nearestFreeAround(*tree, from, goal, 1)) continue;
+    if (!findPath(from, goal).empty() || dist(from, goal) <= 2.f) return tree->id;
+  }
+  return -1;
+}
+
+int World::countAssignedFarmers(int farmId, int excludeWorkerId) const {
+  const Entity* farm = get(farmId);
+  if (!farm || !farm->alive || farm->kind != Kind::Farm || farm->bld.progress < 1.f ||
+      farm->bld.deconstructing || farm->bld.selfDestructing) {
+    return MAX_FARMERS;
+  }
+  int c = 0;
+  for (int wid : farm->bld.farmSlots) {
+    if (wid >= 0 && wid != excludeWorkerId) c++;
+  }
+  return c;
+}
+
+int World::nearestFreeFarm(int team, Vec2 p, int excludeWorkerId, float maxDist) const {
+  int best = -1;
+  float bd = maxDist;
+  for (int id : farmIds) {
+    const Entity* e = get(id);
+    if (!e || !e->alive || e->team != team || e->bld.progress < 1.f ||
+        e->bld.deconstructing || e->bld.selfDestructing) continue;
+    if (countAssignedFarmers(e->id, excludeWorkerId) >= MAX_FARMERS) continue;
+    float d = dist(p, e->pos);
+    if (d < bd) {
+      bd = d;
+      best = e->id;
+    }
+  }
+  return best;
+}
+
+Entity* World::nearestDropOff(int team, Vec2 p) {
+  Entity* best = nullptr;
+  float bd = 1e9f;
+  for (int id : buildingIds) {
+    Entity* e = get(id);
+    if (!e || !e->alive || e->team != team || !isDropOff(*e)) continue;
+    float d = dist(p, e->pos);
+    if (d < bd) {
+      bd = d;
+      best = e;
+    }
+  }
+  return best;
+}
+
+int World::findNearbyBuildSite(Vec2 p, int team, float radius) const {
+  int best = -1;
+  float bd = radius;
+  auto scan = [&](const std::vector<int>& ids) {
+    for (int id : ids) {
+      const Entity* e = get(id);
+      if (!e || !e->alive || e->team != team || e->bld.progress >= 1.f ||
+          e->bld.selfDestructing) continue;
+      float d = dist(p, e->pos);
+      if (d < bd) {
+        bd = d;
+        best = e->id;
+      }
+    }
+  };
+  scan(buildingIds);
+  scan(farmIds);
+  return best;
+}
+
+// ───────────────────────────── Mise à jour récolte / chantier / production ─────────────────────────────
+void World::updateGather(Entity& e, float dt) {
+  auto seekSameResource = [&](int ignoreId = -1) {
+    int nextId = -1;
+    if (e.gather.carriedType == Res::Wood) nextId = nearestReachableTree(e.pos, e.pos, e.id, ignoreId);
+    else if (e.gather.carriedType == Res::Gold) nextId = nearestMine(e.pos);
+    else if (e.gather.carriedType == Res::Food) nextId = nearestFreeFarm(e.team, e.pos, e.id);
+    if (nextId >= 0 && orderGather(e, nextId)) return;
+    releaseFarmSlot(e);
+    if (!popNextQueuedOrder(e)) {
+      e.order = Order::None;
+      e.target = -1;
+    }
+  };
+
+  Entity* node = get(e.target);
+  if (e.gather.phase != GatherPhase::Returning &&
+      (!node || !node->alive || !isGatherableFor(*node, e.team))) {
+    if (e.gather.carried > 0) {
+      e.gather.phase = GatherPhase::Returning;
+      e.move.path.clear();
+      e.move.pathIdx = 0;
+      e.move.repath = 0.f;
+    } else {
+      seekSameResource();
+    }
+    return;
+  }
+
+  if (e.gather.phase == GatherPhase::GoingToNode) {
+    if (node->kind == Kind::Farm) {
+      if (node->bld.progress < 1.f || node->bld.deconstructing || node->bld.selfDestructing) {
+        releaseFarmSlot(e);
+        e.order = Order::None;
+        e.target = -1;
+        return;
+      }
+      int slot = claimFarmSlot(*node, e.id);
+      if (slot < 0) {
+        seekSameResource();
+        return;
+      }
+      Vec2 slotPos = farmSlotPos(*node, slot);
+      e.move.dest = slotPos;
+      if (isOnFarm(e, *node) && (dist(e.pos, slotPos) <= 8.f || e.move.stuckTimer > 0.25f)) {
+        e.gather.phase = GatherPhase::Harvesting;
+        e.gather.timer = GATHER_UNIT_TIME;
+        e.gather.carriedType = Res::Food;
+        e.move.path.clear();
+        e.move.pathIdx = 0;
+        e.move.stuckTimer = 0.f;
+      } else {
+        if (e.move.pathIdx >= e.move.path.size() || e.move.stuckTimer > 0.5f) {
+          if (e.move.repath <= 0.f || e.move.stuckTimer > 0.5f) {
+            e.move.repath = 0.35f;
+            e.move.stuckTimer = 0.f;
+            e.move.path = findPath(e.pos, slotPos);
+            e.move.pathIdx = 0;
+          }
+        }
+        bool arrived = followPath(e, dt);
+        if (isOnFarm(e, *node) && (arrived || dist(e.pos, slotPos) <= 8.f)) {
+          e.gather.phase = GatherPhase::Harvesting;
+          e.gather.timer = GATHER_UNIT_TIME;
+          e.gather.carriedType = Res::Food;
+          e.move.path.clear();
+          e.move.pathIdx = 0;
+          e.move.stuckTimer = 0.f;
+        }
+      }
+      return;
+    }
+
+    if (e.move.pathIdx >= e.move.path.size() && e.move.repath <= 0.f && dist(e.pos, e.move.dest) > 4.f) {
+      e.move.repath = 0.4f;
+      pathToEntity(e, *node);
+      if (e.move.path.empty() && reachDist(e, *node) > TILE * 1.15f) {
+        if (node->kind == Kind::Tree) {
+          int alt = nearestReachableTree(e.pos, node->pos, e.id, node->id);
+          if (alt >= 0) orderGather(e, alt);
+          else { e.order = Order::None; e.target = -1; }
+        } else {
+          e.order = Order::None;
+          e.target = -1;
+        }
+        return;
+      }
+    }
+
+    bool arrived = followPath(e, dt);
+    bool inReach = reachDist(e, *node) <= TILE * 1.15f;
+    bool atGoal = arrived || dist(e.pos, e.move.dest) <= 4.f;
+    if (inReach && atGoal) {
+      if (!isOverlappingStationaryUnit(e.pos, unitRadius(e.kind), e.id)) {
+        e.gather.phase = GatherPhase::Harvesting;
+        e.gather.timer = GATHER_UNIT_TIME;
+        e.gather.carriedType = resourceOf(node->kind);
+        e.move.path.clear();
+        e.move.pathIdx = 0;
+        e.move.stuckTimer = 0.f;
+      } else {
+        e.move.stuckTimer += dt;
+        if (e.move.repath <= 0.f) {
+          e.move.repath = 0.25f;
+          pathToEntity(e, *node);
+        }
+        if (e.move.stuckTimer > 0.75f) {
+          e.move.stuckTimer = 0.f;
+          if (node->kind == Kind::Tree) {
+            int alt = nearestReachableTree(e.pos, node->pos, e.id, node->id);
+            if (alt >= 0 && alt != node->id) {
+              orderGather(e, alt);
+              return;
+            }
+          }
+          e.gather.phase = GatherPhase::Harvesting;
+          e.gather.timer = GATHER_UNIT_TIME;
+          e.gather.carriedType = resourceOf(node->kind);
+          e.move.path.clear();
+          e.move.pathIdx = 0;
+        }
+      }
+    }
+    return;
+  }
+
+  if (e.gather.phase == GatherPhase::Harvesting) {
+    if (node->kind != Kind::Farm && reachDist(e, *node) > TILE * 1.4f) {
+      e.gather.phase = GatherPhase::GoingToNode;
+      e.move.path.clear();
+      e.move.pathIdx = 0;
+      e.move.repath = 0.f;
+      return;
+    }
+    if (node->kind == Kind::Farm) {
+      if (node->bld.progress < 1.f || node->bld.deconstructing || node->bld.selfDestructing) {
+        releaseFarmSlot(e);
+        e.order = Order::None;
+        e.target = -1;
+        return;
+      }
+      if (!isOnFarm(e, *node)) {
+        e.gather.phase = GatherPhase::GoingToNode;
+        e.move.path.clear();
+        e.move.pathIdx = 0;
+        e.move.repath = 0.f;
+        return;
+      }
+      node->bld.farmers++;
+    }
+    e.actionAnim += dt;
+    e.gather.timer -= dt;
+    if (e.gather.timer <= 0.f) {
+      e.gather.timer += GATHER_UNIT_TIME;
+      if (e.team == 0 && (node->kind == Kind::Tree || node->kind == Kind::Mine)) {
+        emitSfx(SfxType::GatherTick, node->pos, 0, true);
+      }
+      if (node->kind == Kind::Farm) {
+        e.gather.carried++;
+      } else {
+        if (node->bld.resAmount > 0) {
+          node->bld.resAmount--;
+          e.gather.carried++;
+        }
+        if (node->bld.resAmount <= 0) {
+          node->alive = false;
+          dirtyDead = true;
+        }
+      }
+      if (e.gather.carried >= CARRY_CAP || !node->alive) {
+        e.gather.phase = GatherPhase::Returning;
+        e.move.path.clear();
+        e.move.pathIdx = 0;
+        e.move.repath = 0.f;
+        e.move.stuckTimer = 0.f;
+      }
+    }
+    return;
+  }
+
+  // GatherPhase::Returning
+  Entity* drop = nearestDropOff(e.team, e.pos);
+  if (!drop) {
+    releaseFarmSlot(e);
+    e.order = Order::None;
+    e.target = -1;
+    return;
+  }
+  if (reachDist(e, *drop) <= TILE * 1.15f) {
+    addRes(e.team, e.gather.carriedType, e.gather.carried);
+    e.gather.carried = 0;
+    e.gather.phase = GatherPhase::GoingToNode;
+    e.move.path.clear();
+    e.move.pathIdx = 0;
+    e.move.repath = 0.35f;
+    e.move.stuckTimer = 0.f;
+    Entity* stillThere = get(e.target);
+    if (!stillThere || !stillThere->alive || !isGatherableFor(*stillThere, e.team)) {
+      seekSameResource();
+    } else if (stillThere->kind == Kind::Farm) {
+      int slot = claimFarmSlot(*stillThere, e.id);
+      if (slot >= 0) {
+        e.move.dest = farmSlotPos(*stillThere, slot);
+        e.move.path = findPath(e.pos, e.move.dest);
+      } else {
+        seekSameResource();
+      }
+    } else {
+      pathToEntity(e, *stillThere);
+    }
+  } else {
+    moveToward(e, *drop, dt);
+  }
+}
+
+void World::updateBuild(Entity& e, float dt) {
+  Entity* b = get(e.target);
+  if (!b || !b->alive || b->team != e.team || !isOwnedStructure(*b)) {
+    if (!popNextQueuedOrder(e)) {
+      e.order = Order::None;
+      e.target = -1;
+    }
+    return;
+  }
+  if (b->bld.deconstructing) {
+    orderDeconstruct(e, b->id);
+    return;
+  }
+  if (b->bld.progress >= 1.f) {
+    if (popNextQueuedOrder(e)) return;
+    if (b->kind == Kind::Farm && !b->bld.selfDestructing && orderGather(e, b->id)) return;
+
+    int nextSite = findNearbyBuildSite(e.pos, e.team, TILE * 8.f);
+    if (nextSite >= 0) {
+      orderBuild(e, nextSite);
+      return;
+    }
+    if (b->kind == Kind::Depot) {
+      int t = nearestReachableTree(e.pos, b->pos, e.id);
+      int m = nearestMine(b->pos);
+      float dtTree = (t >= 0) ? dist(b->pos, get(t)->pos) : 1e9f;
+      float dtMine = (m >= 0) ? dist(b->pos, get(m)->pos) : 1e9f;
+      int pickRes = (dtMine < dtTree) ? m : t;
+      if (pickRes >= 0 && std::min(dtTree, dtMine) < TILE * 8.f && orderGather(e, pickRes)) {
+        return;
+      }
+    }
+    e.order = Order::None;
+    e.target = -1;
+    return;
+  }
+
+  if (e.move.pathIdx >= e.move.path.size() && e.move.repath <= 0.f && dist(e.pos, e.move.dest) > 4.f) {
+    e.move.repath = 0.4f;
+    pathToEntity(e, *b);
+  }
+  bool arrived = followPath(e, dt);
+  bool inReach = reachDist(e, *b) <= TILE * 1.2f;
+  bool outsideFarm = (b->kind != Kind::Farm) || !isOnFarm(e, *b) || !hasAdjacentFreeTile(*b);
+  bool atGoal = arrived || dist(e.pos, e.move.dest) <= 4.f;
+
+  if (inReach && outsideFarm && atGoal) {
+    if (!isOverlappingStationaryUnit(e.pos, unitRadius(e.kind), e.id) || e.move.stuckTimer > 0.6f) {
+      e.move.path.clear();
+      e.move.pathIdx = 0;
+      e.move.stuckTimer = 0.f;
+      b->bld.builders++;
+      e.actionAnim += dt;
+    } else {
+      e.move.stuckTimer += dt;
+      if (e.move.repath <= 0.f) {
+        e.move.repath = 0.25f;
+        pathToEntity(e, *b);
+      }
+    }
+  }
+}
+
+void World::updateDeconstruct(Entity& e, float dt) {
+  Entity* b = get(e.target);
+  if (!b || !b->alive || b->team != e.team || !isOwnedStructure(*b) || !b->bld.deconstructing) {
+    if (!popNextQueuedOrder(e)) {
+      e.order = Order::None;
+      e.target = -1;
+    }
+    return;
+  }
+
+  if (e.move.pathIdx >= e.move.path.size() && e.move.repath <= 0.f && dist(e.pos, e.move.dest) > 4.f) {
+    e.move.repath = 0.4f;
+    pathToEntity(e, *b);
+  }
+  bool arrived = followPath(e, dt);
+  bool inReach = reachDist(e, *b) <= TILE * 1.2f;
+  bool outsideFarm = (b->kind != Kind::Farm) || !isOnFarm(e, *b) || !hasAdjacentFreeTile(*b);
+  bool atGoal = arrived || dist(e.pos, e.move.dest) <= 4.f;
+
+  if (inReach && outsideFarm && atGoal) {
+    if (!isOverlappingStationaryUnit(e.pos, unitRadius(e.kind), e.id) || e.move.stuckTimer > 0.6f) {
+      e.move.path.clear();
+      e.move.pathIdx = 0;
+      e.move.stuckTimer = 0.f;
+      b->bld.deconstructors++;
+      e.actionAnim += dt;
+    } else {
+      e.move.stuckTimer += dt;
+      if (e.move.repath <= 0.f) {
+        e.move.repath = 0.25f;
+        pathToEntity(e, *b);
+      }
+    }
+  }
+}
+
+bool World::startTech2(int team) {
+  if (teamTech[team] >= 2 || teamTechResearching[team]) return false;
+  bool hall=false, barracks=false;
+  for (int id : buildingIds) {
+    Entity* h=get(id);
+    if(h&&h->alive&&h->team==team&&h->kind==Kind::Hall&&h->bld.progress>=1.f&&!h->bld.deconstructing&&!h->bld.selfDestructing){hall=true;break;}
+  }
+  if(!hall)return false;
+  for (int id : buildingIds) {
+    Entity* b = get(id);
+    if (b && b->alive && b->team == team && b->kind == Kind::Barracks && b->bld.progress >= 1.f && !b->bld.deconstructing && !b->bld.selfDestructing) { barracks = true; break; }
+  }
+  if (!barracks) return false;
+  Cost c{200,0,150};
+  if (!canAfford(team,c)) return false;
+  spend(team,c); teamTechResearching[team]=true; teamTechProgress[team]=0.f; teamTechTimer[team]=30.f;
+  emitSfx(SfxType::UpgradeStart, {0.f,0.f}, team, false); return true;
+}
+
+bool World::cancelTech2(int team) {
+  if (!teamTechResearching[team]) return false;
+  teamTechResearching[team]=false; teamTechProgress[team]=0.f; teamTechTimer[team]=0.f;
+  addRes(team,Res::Food,200); addRes(team,Res::Gold,150); return true;
+}
+
+bool World::startBarracksUpgrade(Entity& b) {
+  if (!b.alive || b.team<0 || b.team>1 || teamTech[b.team] < 2 || b.kind != Kind::Barracks || b.bld.progress<1.f || b.bld.deconstructing || b.bld.selfDestructing || b.bld.tier >= 2 || b.bld.upgrading) return false;
+  Cost c{0,100,80}; if (!canAfford(b.team,c)) return false;
+  spend(b.team,c); b.bld.upgrading=true; b.bld.upgradeTimer=15.f; b.bld.upgradeDuration=15.f; b.bld.upgradeCost=c;
+  for(Kind k:b.bld.queue){const Cost& uc=stats(k).cost;addRes(b.team,Res::Food,uc.food);addRes(b.team,Res::Wood,uc.wood);addRes(b.team,Res::Gold,uc.gold);}
+  b.bld.queue.clear(); b.bld.trainTimer=0.f; emitSfx(SfxType::UpgradeStart,b.pos,b.team,true); return true;
+}
+
+bool World::startTowerUpgrade(Entity& b) {
+  if (!b.alive || b.team<0 || b.team>1 || teamTech[b.team] < 2 || b.kind != Kind::WatchTower || b.bld.progress<1.f || b.bld.deconstructing || b.bld.selfDestructing || b.bld.upgrading) return false;
+  Cost c{0,80,70}; if (!canAfford(b.team,c)) return false;
+  spend(b.team,c); b.bld.upgrading=true; b.bld.upgradeTimer=14.f; b.bld.upgradeDuration=14.f; b.bld.upgradeCost=c;
+  emitSfx(SfxType::UpgradeStart,b.pos,b.team,true); return true;
+}
+
+bool World::cancelBuildingUpgrade(Entity& b) {
+  if (!b.bld.upgrading) return false;
+  addRes(b.team,Res::Wood,b.bld.upgradeCost.wood); addRes(b.team,Res::Gold,b.bld.upgradeCost.gold);
+  b.bld.upgrading=false; b.bld.upgradeTimer=0.f; b.bld.upgradeDuration=0.f; b.bld.upgradeCost={}; return true;
+}
+
+bool World::orderRepair(Entity& e, int buildingId) {
+  if (e.kind != Kind::Worker) return false;
+  Entity* b=get(buildingId); if (!b || !b->alive || b->team!=e.team || !isStructure(*b) || b->bld.progress<1.f) return false;
+  if (b->hp >= effectiveStats(*b, teamTech[b->team]).hp) return false;
+  if (b->bld.timeSinceDamaged<8.f) { emitSfx(SfxType::Error,b->pos,e.team,true); return false; }
+  if (e.hp<=0.f) return false;
+  releaseFarmSlot(e); e.move.attackMove=false; e.move.queue.clear(); e.order=Order::Repair; e.target=buildingId;
+  e.move.path.clear(); e.move.pathIdx=0; pathToEntity(e,*b);
+  return true;
+}
+
+void World::updateRepair(Entity& e,float dt) {
+  Entity* b=get(e.target); if (!b || !b->alive || b->team!=e.team || b->bld.progress<1.f) { e.order=Order::None;e.target=-1;return; }
+  float maxHp=effectiveStats(*b,teamTech[b->team]).hp;
+  if (b->hp>=maxHp || b->bld.timeSinceDamaged<8.f) { e.order=Order::None;e.target=-1;e.move.path.clear();e.move.pathIdx=0;b->bld.repairing=false;return; }
+
+  if (reachDist(e,*b)>TILE*1.2f) {
+    if (e.move.path.empty() || e.move.pathIdx>=e.move.path.size()) pathToEntity(e,*b);
+    followPath(e,dt);
+    return;
+  }
+
+  e.move.path.clear();
+  e.move.pathIdx=0;
+  e.move.dest=e.pos;
+  b->bld.repairing=true;
+
+  int activeWorkers=0;
+  int ownerId=-1;
+  for(int uid:unitIds){
+    Entity* u=get(uid);
+    if(!u||!u->alive||u->order!=Order::Repair||u->target!=b->id)continue;
+    if(reachDist(*u,*b)<=TILE*1.2f){activeWorkers++;if(ownerId<0||u->id<ownerId)ownerId=u->id;}
+  }
+  if(activeWorkers<=0){e.order=Order::None;e.target=-1;b->bld.repairing=false;return;}
+
+  e.actionAnim=std::fmod(e.actionAnim+dt*8.f,6.2831853f);
+  if(e.id!=ownerId)return;
+
+  float rate=25.f;
+  if(activeWorkers>=2)rate+=15.f;
+  if(activeWorkers>=3)rate+=10.f*float(activeWorkers-2);
+  float amount=std::min(maxHp-b->hp,rate*dt);
+
+  Cost invested=stats(b->kind).cost;
+  if(b->bld.tier>=2 && b->kind==Kind::Barracks){invested.wood+=100;invested.gold+=80;}
+  if(b->kind==Kind::GuardTower){invested=stats(Kind::GuardTower).cost;}
+
+  int deduct[3]={0,0,0};
+  float nextFrac[3];
+  for(int r=0;r<3;r++){
+    int total=(r==0?invested.food:r==1?invested.wood:invested.gold);
+    nextFrac[r]=b->bld.repairCostFrac[r]+0.60f*float(total)*(amount/maxHp);
+    deduct[r]=static_cast<int>(std::floor(nextFrac[r]));
+  }
+  if(res[e.team][0]<deduct[0]||res[e.team][1]<deduct[1]||res[e.team][2]<deduct[2]){
+    e.order=Order::None;e.target=-1;e.move.path.clear();e.move.pathIdx=0;b->bld.repairing=false;return;
+  }
+  for(int r=0;r<3;r++) b->bld.repairCostFrac[r]=nextFrac[r]-static_cast<float>(deduct[r]);
+  res[e.team][0]-=deduct[0];res[e.team][1]-=deduct[1];res[e.team][2]-=deduct[2];
+  b->hp=std::min(maxHp,b->hp+amount);
+}
+
+bool World::train(Entity& b, Kind k) {
+  if (!b.alive || b.bld.progress < 1.f || b.bld.deconstructing || b.bld.selfDestructing || b.bld.upgrading) {
+    return false;
+  }
+  bool allowed = (b.kind == Kind::Hall && (k == Kind::Worker || k == Kind::Scout)) ||
+                 (b.kind == Kind::Barracks && (k == Kind::Militia || k == Kind::Pikeman || k == Kind::Archer ||
+                   (teamTech[b.team] >= 2 && (k == Kind::Warrior || k == Kind::Musketeer || k == Kind::Skirmisher)))) ||
+                 (b.kind == Kind::Stable && teamTech[b.team] >= 2 && (k == Kind::Hussar || k == Kind::Dragoon)) ||
+                 (b.kind == Kind::Foundry && teamTech[b.team] >= 2 && (k == Kind::Grenadier || k == Kind::Falconet));
+  if (!allowed) return false;
+
+  const Stats& s = stats(k);
+  if (static_cast<int>(b.bld.queue.size()) >= MAX_TRAIN_QUEUE || !canAfford(b.team, s.cost)) {
+    return false;
+  }
+  if (countUnits(b.team) + countQueuedUnits(b.team) >= MAX_UNITS) {
+    return false;
+  }
+
+  spend(b.team, s.cost);
+  b.bld.queue.push_back(k);
+  return true;
+}
+
+int World::countQueuedUnits(int team) const {
+  int count = 0;
+  for (const Entity& e : ents) {
+    if (!e.alive || e.team != team || !isStructure(e)) continue;
+    count += static_cast<int>(e.bld.queue.size());
+  }
+  return count;
+}
+
+bool World::train(Entity& b) {
+  if (b.kind == Kind::Hall) return train(b, Kind::Worker);
+  if (b.kind == Kind::Barracks) return train(b, Kind::Archer);
+  return false;
+}
+
+bool World::cancelTrain(Entity& b, size_t queueIndex) {
+  if (!b.alive || !isProducer(b) || queueIndex >= b.bld.queue.size()) return false;
+  Kind k = b.bld.queue[queueIndex];
+  const Cost& c = stats(k).cost;
+  addRes(b.team, Res::Food, c.food);
+  addRes(b.team, Res::Wood, c.wood);
+  addRes(b.team, Res::Gold, c.gold);
+  b.bld.queue.erase(b.bld.queue.begin() + static_cast<std::ptrdiff_t>(queueIndex));
+  if (queueIndex == 0) {
+    b.bld.trainTimer = 0.f;
+  }
+  if (b.team == 0) emitSfx(SfxType::TrainCancel, b.pos, 0, false);
+  return true;
+}
+
+bool World::cancelBuild(Entity& b) {
+  if (!b.alive || !isOwnedStructure(b) || b.bld.progress >= 1.f || b.bld.deconstructing) {
+    return false;
+  }
+  const Cost& c = stats(b.kind).cost;
+  addRes(b.team, Res::Food, c.food);
+  addRes(b.team, Res::Wood, c.wood);
+  addRes(b.team, Res::Gold, c.gold);
+  b.bld.selfDestructing = false;
+  b.bld.selfDestructTimer = 0.f;
+  b.alive = false;
+  dirtyDead = true;
+  stamp(b, false);
+  if (b.team == 0) emitSfx(SfxType::TrainCancel, b.pos, 0, false);
+  return true;
+}
+
+bool World::updateStructureEconomy(Entity& e, float dt) {
+  if (isResourceNode(e)) return false;
+  const Stats& s = stats(e.kind);
+
+  if (e.bld.selfDestructing) {
+    e.bld.selfDestructTimer -= dt;
+    if (e.bld.selfDestructTimer <= 0.f) {
+      e.bld.selfDestructing = false;
+      e.bld.selfDestructTimer = 0.f;
+      e.bld.queue.clear();
+      e.bld.trainTimer = 0.f;
+      e.alive = false;
+      dirtyDead = true;
+      stamp(e, false);
+      addPing(e.pos, 255, 70, 40);
+      if (e.team == 0) emitSfx(SfxType::HallCannon, e.pos, 0, true);
+      return false;
+    }
+    if (!e.bld.deconstructing) {
+      e.bld.displayBuilders = 0;
+      e.bld.displayFarmers = 0;
+      e.bld.displayDeconstructors = 0;
+      return false;  // met en pause production, construction et défense pendant les 4 s
+    }
+  }
+
+  if (e.bld.deconstructing) {
+    e.bld.displayBuilders = 0;
+    e.bld.displayFarmers = 0;
+    e.bld.displayDeconstructors = e.bld.deconstructors;
+    if (e.bld.deconstructors > 0) {
+      float dismantleTime = std::max(0.5f, s.time * DECONSTRUCT_TIME_MULT);
+      float delta = (dt / dismantleTime) * static_cast<float>(e.bld.deconstructors);
+      e.bld.deconstructProgress = std::min(1.f, e.bld.deconstructProgress + delta);
+      if (e.bld.deconstructProgress >= 1.f) {
+        float hpRatio = std::clamp(e.hp / std::max(1.f, effectiveStats(e, teamTech[e.team]).hp), 0.f, 1.f);
+        Cost invested = s.cost;
+        if (e.bld.tier >= 2 && e.kind == Kind::Barracks) { invested.wood += 100; invested.gold += 80; }
+        if (e.kind == Kind::GuardTower) { invested = stats(Kind::GuardTower).cost; }
+        addRes(e.team, Res::Food, static_cast<int>(invested.food * DECONSTRUCT_REFUND_RATE * hpRatio));
+        addRes(e.team, Res::Wood, static_cast<int>(invested.wood * DECONSTRUCT_REFUND_RATE * hpRatio));
+        addRes(e.team, Res::Gold, static_cast<int>(invested.gold * DECONSTRUCT_REFUND_RATE * hpRatio));
+        e.bld.selfDestructing = false;
+        e.alive = false;
+        dirtyDead = true;
+        stamp(e, false);
+        addPing(e.pos, 255, 200, 80);
+        if (e.team == 0) emitSfx(SfxType::TrainCancel, e.pos, 0, true);
+      }
+    }
+    return false;
+  }
+  e.bld.displayDeconstructors = 0;
+
+  if (e.bld.progress < 1.f) {
+    e.bld.displayBuilders = e.bld.builders;
+    e.bld.displayFarmers = 0;
+    if (e.bld.builders > 0) {
+      float delta = (dt / s.time) * static_cast<float>(e.bld.builders);
+      float applied = std::min(1.f - e.bld.progress, delta);
+      e.bld.progress += applied;
+      e.hp = std::min(s.hp, e.hp + s.hp * 0.9f * applied);
+      if (e.bld.progress >= 1.f) {
+        e.bld.progress = 1.f;
+        e.bld.built = true;
+        e.hp = effectiveStats(e, teamTech[e.team]).hp;
+        if (e.team == 0) emitSfx(SfxType::BuildComplete, e.pos, 0, true);
+      }
+    }
+    return false;
+  }
+
+  e.bld.displayBuilders = 0;
+  if (e.kind == Kind::Farm) {
+    int assigned = 0;
+    for (int wid : e.bld.farmSlots) {
+      if (wid >= 0) assigned++;
+    }
+    e.bld.displayFarmers = assigned;
+  } else {
+    e.bld.displayFarmers = e.bld.farmers;
+  }
+
+  if (e.bld.upgrading) {
+    e.bld.upgradeTimer -= dt;
+    if (e.bld.upgradeTimer <= 0.f) {
+      e.bld.upgrading=false; e.bld.upgradeTimer=0.f;
+      if (e.kind == Kind::Barracks) {
+        e.bld.tier=2;
+        float oldMax=stats(e.kind).hp;
+        float ratio=std::clamp(e.hp/std::max(1.f,oldMax),0.f,1.f);
+        e.hp=std::max(1.f,effectiveStats(e,teamTech[e.team]).hp*ratio);
+      } else if (e.kind == Kind::WatchTower) {
+        float ratio=std::clamp(e.hp/std::max(1.f,stats(Kind::WatchTower).hp),0.f,1.f);
+        e.kind=Kind::GuardTower; e.bld.tier=2;
+        e.hp=std::max(1.f,effectiveStats(e,teamTech[e.team]).hp*ratio);
+      }
+      emitSfx(SfxType::TechComplete,e.pos,e.team,true);
+    }
+    e.bld.displayBuilders=0; e.bld.displayFarmers=0;
+    return false;
+  }
+
+  if (!e.bld.queue.empty()) {
+    e.bld.trainTimer += dt;
+    float trainTime = stats(e.bld.queue[0]).time;
+    if (e.kind == Kind::Barracks && e.bld.tier >= 2) trainTime *= 0.8f;
+    if (e.bld.trainTimer >= trainTime) {
+      e.bld.trainTimer = 0.f;
+      Kind k = e.bld.queue[0];
+      e.bld.queue.erase(e.bld.queue.begin());
+      Vec2 spawnFrom = e.rally.active ? e.rally.pos : e.pos;
+      Vec2 p;
+      if (!findSpawnPos(e, spawnFrom, p, unitRadius(k))) p = e.pos;
+      Entity& u = add(k, e.team, p);
+      applyRallyToUnit(u, e);
+      if (e.team == 0) {
+        SfxType readySfx = (k == Kind::Worker)    ? SfxType::UnitReadyWorker
+                           : (k == Kind::Scout)   ? SfxType::UnitReadyScout
+                           : (k == Kind::Warrior) ? SfxType::UnitReadyWarrior
+                                                  : SfxType::UnitReadyArcher;
+        emitSfx(readySfx, p, 0, true);
+      }
+    }
+  }
+  return true;
+}
+
+==================== C:\Users\Djahnis\Downloads\mini_rts\src\sim\Game.cpp ====================
+#include "sim/Game.h"
+
+#include <algorithm>
+
+using namespace Balance;
+
+bool World::canAfford(int team, const Cost& c) const {
+  return food(team) >= c.food && wood(team) >= c.wood && gold(team) >= c.gold;
+}
+
+void World::spend(int team, const Cost& c) {
+  res[team][static_cast<int>(Res::Food)] -= c.food;
+  res[team][static_cast<int>(Res::Wood)] -= c.wood;
+  res[team][static_cast<int>(Res::Gold)] -= c.gold;
+}
+
+void World::addRes(int team, Res r, int amount) {
+  if (team < 0 || team > 1 || amount <= 0) return;
+  res[team][static_cast<int>(r)] += amount;
+}
+
+Entity* World::get(int id) {
+  auto it = byId.find(id);
+  return it == byId.end() ? nullptr : it->second;
+}
+
+const Entity* World::get(int id) const {
+  auto it = byId.find(id);
+  return it == byId.end() ? nullptr : it->second;
+}
+
+void World::indexEntity(const Entity& e) {
+  if (!isStructure(e)) unitIds.push_back(e.id);
+  else if (e.kind == Kind::Farm) farmIds.push_back(e.id);
+  else if (e.kind == Kind::Mine) mineIds.push_back(e.id);
+  else if (e.kind == Kind::Tree) treeIds.push_back(e.id);
+  else buildingIds.push_back(e.id);
+}
+
+void World::rebuildIndexes() {
+  byId.clear();
+  unitIds.clear();
+  buildingIds.clear();
+  farmIds.clear();
+  mineIds.clear();
+  treeIds.clear();
+  for (auto& e : ents) {
+    byId[e.id] = &e;
+    indexEntity(e);
+  }
+}
+
+Entity& World::add(Kind k, int team, Vec2 pos) {
+  ents.emplace_back();
+  Entity& e = ents.back();
+  e.id = nextId++;
+  e.kind = k;
+  e.team = team;
+  e.pos = pos;
+  e.move.dest = pos;
+  e.hp = stats(k).hp;
+  byId[e.id] = &e;
+  indexEntity(e);
+  return e;
+}
+
+void World::cleanupDead() {
+  if (!dirtyDead) return;
+  dirtyDead = false;
+  ents.erase(std::remove_if(ents.begin(), ents.end(),
+                            [](const Entity& e) { return !e.alive; }),
+             ents.end());
+  blocked = terrain;
+  occupied = terrain;
+  for (const auto& e : ents) {
+    if (e.alive && isStructure(e)) stamp(e, true);
+  }
+  rebuildIndexes();
+  syncFarmSlots();
+}
+
+void World::spawnWorker(Entity& hall) {
+  Vec2 p;
+  if (!findSpawnPos(hall, hall.pos, p, unitRadius(Kind::Worker))) p = hall.pos;
+  Entity& u = add(Kind::Worker, hall.team, p);
+  int t = nearestReachableTree(u.pos, u.pos, u.id);
+  if (t >= 0) orderGather(u, t);
+}
+
+int World::countUnits(int team) const {
+  int c = 0;
+  for (int id : unitIds) {
+    const Entity* e = get(id);
+    if (e && e->alive && e->team == team) c++;
+  }
+  return c;
+}
+
+void World::addPing(Vec2 pos, int r, int g, int b) {
+  pings.push_back({pos, 0.f, 0.45f, r, g, b});
+}
+
+void World::addProjectile(Vec2 from, Vec2 to, float splashRadius, int r, int g, int b) {
+  projectiles.push_back({from, to, 0.f, splashRadius > 0.f ? 0.28f : 0.16f, splashRadius, r, g, b});
+}
+
+void World::reset() {
+  ents.clear();
+  byId.clear();
+  unitIds.clear();
+  buildingIds.clear();
+  farmIds.clear();
+  mineIds.clear();
+  treeIds.clear();
+  pings.clear();
+  projectiles.clear();
+  sfx.clear();
+
+  nextId = 1;
+  dirtyDead = false;
+  res[0][0] = START_FOOD; res[0][1] = START_WOOD; res[0][2] = START_GOLD;
+  res[1][0] = START_FOOD; res[1][1] = START_WOOD; res[1][2] = START_GOLD;
+  state = 0;
+  aiTimer = 0.f;
+  aiWave = AI_INITIAL_WAVE;
+  ai = AIState{};
+  teamTech[0] = teamTech[1] = 1;
+  teamTechTimer[0] = teamTechTimer[1] = 0.f;
+  teamTechProgress[0] = teamTechProgress[1] = 0.f;
+  teamTechResearching[0] = teamTechResearching[1] = false;
+  rng.seed(1234 + seedOffset++);
+  init();
+}
+
+void World::orderMove(Entity& e, Vec2 d, bool append) {
+  if (append && e.order != Order::None) {
+    e.move.queue.push_back({Order::Move, d});
+    return;
+  }
+  if (!append) e.move.queue.clear();
+  releaseFarmSlot(e);
+  e.order = Order::Move;
+  e.target = -1;
+  e.move.attackMove = false;
+  e.move.repath = 0.f;
+  e.move.stuckTimer = 0.f;
+  e.move.avoidSide = 0;
+  e.move.avoidTimer = 0.f;
+  e.move.path = findPathEx(e.pos, d, true);
+  e.move.pathIdx = 0;
+  // Si le clic visait une tuile bloquée, aligner dest sur le point d'arrivée réel
+  if (isBlocked(tileOf(d.x), tileOf(d.y)) && !e.move.path.empty()) {
+    e.move.dest = e.move.path.back();
+  } else {
+    e.move.dest = d;
+  }
+}
+
+bool World::popNextQueuedOrder(Entity& e) {
+  if (e.move.queue.empty()) return false;
+  QueuedOrder next = e.move.queue.front();
+  e.move.queue.erase(e.move.queue.begin());
+
+  Vec2 dst = next.dest;
+  if (isOverlappingStationaryUnit(dst, unitRadius(e.kind), e.id)) {
+    Vec2 alt;
+    if (findFreeSpotNear(dst, unitRadius(e.kind), e.id, alt)) dst = alt;
+  }
+
+  releaseFarmSlot(e);
+  e.target = -1;
+  e.move.repath = 0.f;
+  e.move.stuckTimer = 0.f;
+  e.move.avoidSide = 0;
+  e.move.avoidTimer = 0.f;
+  e.move.path = findPathEx(e.pos, dst, true);
+  e.move.pathIdx = 0;
+  Vec2 finalDst = (isBlocked(tileOf(dst.x), tileOf(dst.y)) && !e.move.path.empty())
+                      ? e.move.path.back()
+                      : dst;
+  e.move.dest = finalDst;
+
+  if (next.type == Order::AttackMove && stats(e.kind).damage > 0.f) {
+    e.order = Order::AttackMove;
+    e.move.attackMove = true;
+    e.move.attackMoveDest = finalDst;
+    e.combat.scanTimer = 0.f;
+  } else {
+    e.order = Order::Move;
+    e.move.attackMove = false;
+  }
+  return true;
+}
+
+void World::updateUnit(Entity& e, float dt) {
+  e.combat.cooldown = std::max(0.f, e.combat.cooldown - dt);
+  e.move.repath -= dt;
+  if (e.move.avoidTimer > 0.f) {
+    e.move.avoidTimer = std::max(0.f, e.move.avoidTimer - dt);
+    if (e.move.avoidTimer <= 0.f) e.move.avoidSide = 0;
+  }
+
+  // Si un bâtiment solide vient d'être posé sur le centre de l'unité, la sortir proprement
+  int ux = tileOf(e.pos.x);
+  int uy = tileOf(e.pos.y);
+  if (isBlocked(ux, uy)) {
+    Vec2 safe;
+    if (findUnoccupiedNear(e.pos, unitRadius(e.kind), e.id, safe)) {
+      e.pos = safe;
+    } else {
+      int ox = 0, oy = 0;
+      if (nearestFree(ux, uy, e.pos, ox, oy)) e.pos = tileCenter(ox, oy);
+    }
+    e.move.path.clear();
+    e.move.pathIdx = 0;
+    e.move.repath = 0.f;
+  } else {
+    resolveWallOverlap(e);
+  }
+
+  switch (e.order) {
+    case Order::None:
+      if (!popNextQueuedOrder(e)) {
+        updateIdleCombat(e, dt);
+      }
+      break;
+
+    case Order::Move: {
+      bool arrived = followPath(e, dt);
+      float dGoal = dist(e.pos, e.move.dest);
+
+      if (arrived) {
+        if (e.move.queue.empty() &&
+            isOverlappingStationaryUnit(e.pos, unitRadius(e.kind) + 1.f, e.id)) {
+          Vec2 alt;
+          if (findFreeSpotNear(e.move.dest, unitRadius(e.kind), e.id, alt) &&
+              dist(alt, e.pos) > 2.f && dist(alt, e.move.dest) < TILE * 3.f) {
+            e.move.dest = alt;
+            e.move.path = findPathEx(e.pos, alt, true);
+            e.move.pathIdx = 0;
+            e.move.stuckTimer = 0.f;
+            e.move.avoidSide = 0;
+            e.move.avoidTimer = 0.f;
+            break;
+          }
+        }
+        e.move.stuckTimer = 0.f;
+        if (!popNextQueuedOrder(e)) {
+          e.order = Order::None;
+        }
+      } else if (e.move.stuckTimer > 0.55f && dGoal < TILE * 1.5f &&
+                 isSpotReservedOrOccupied(e.move.dest, unitRadius(e.kind), e.id)) {
+        // Un allié occupe déjà le slot d'arrivée : s'arrêter proprement sans dériver
+        e.move.stuckTimer = 0.f;
+        if (!popNextQueuedOrder(e)) {
+          e.order = Order::None;
+        }
+      } else if (e.move.stuckTimer > 0.95f) {
+        e.move.stuckTimer = 0.f;
+        if (dGoal < TILE * 1.5f) {
+          if (!popNextQueuedOrder(e)) {
+            e.order = Order::None;
+          }
+        } else {
+          // Garder le slot de formation : inverser le côté de contournement et recalculer le chemin
+          e.move.avoidSide = (e.move.avoidSide >= 0) ? -1 : 1;
+          e.move.avoidTimer = 0.85f;
+          e.move.path = findPathEx(e.pos, e.move.dest, true);
+          e.move.pathIdx = 0;
+        }
+      }
+      break;
+    }
+
+    case Order::AttackMove:
+      updateAttackMove(e, dt);
+      break;
+
+    case Order::Attack:
+      updateAttack(e, dt);
+      break;
+
+    case Order::Gather:
+      updateGather(e, dt);
+      break;
+
+    case Order::Build:
+      updateBuild(e, dt);
+      break;
+
+    case Order::Deconstruct:
+      updateDeconstruct(e, dt);
+      break;
+    case Order::Repair:
+      updateRepair(e, dt);
+      break;
+  }
+}
+
+void World::updateStructure(Entity& e, float dt) {
+  if (e.bld.progress >= 1.f && e.bld.built) {
+    e.bld.timeSinceDamaged = std::min(999.f, e.bld.timeSinceDamaged + dt);
+    if (e.hp < effectiveStats(e, teamTech[e.team >= 0 && e.team < 2 ? e.team : 0]).hp &&
+        e.bld.timeSinceDamaged >= 12.f && !e.bld.deconstructing && !e.bld.upgrading) {
+      float maxHp = effectiveStats(e, teamTech[e.team >= 0 && e.team < 2 ? e.team : 0]).hp;
+      float rate = std::clamp(maxHp * 0.008f, 2.5f, 8.f);
+      e.hp = std::min(maxHp, e.hp + rate * dt);
+    }
+  }
+  if (updateStructureEconomy(e, dt)) {
+    updateStructureDefense(e, dt);
+  }
+}
+
+void World::emitSfx(SfxType type, Vec2 pos, int team, bool worldSpace) {
+  if (sfx.size() < 128) {
+    sfx.push_back({type, pos, team, worldSpace});
+  }
+}
+
+void World::update(float dt) {
+  for (auto& p : pings) p.timer += dt;
+  pings.erase(std::remove_if(pings.begin(), pings.end(),
+                             [](const ClickPing& p) { return p.timer >= p.duration; }),
+              pings.end());
+
+  for (auto& p : projectiles) p.timer += dt;
+  projectiles.erase(std::remove_if(projectiles.begin(), projectiles.end(),
+                                   [](const ProjectileFX& p) { return p.timer >= p.duration; }),
+                    projectiles.end());
+
+  if (state == 0) {
+    for (int team=0;team<2;team++) {
+      if (teamTechResearching[team]) {
+        bool hasHall=false;
+        for(int id:buildingIds){Entity* h=get(id);if(h&&h->alive&&h->team==team&&h->kind==Kind::Hall&&h->bld.progress>=1.f){hasHall=true;break;}}
+        if(!hasHall){ teamTechResearching[team]=false; teamTechProgress[team]=0.f; teamTechTimer[team]=0.f; }
+        else {
+          teamTechTimer[team]-=dt; teamTechProgress[team]=std::clamp(1.f-teamTechTimer[team]/30.f,0.f,1.f);
+          if(teamTechTimer[team]<=0.f){teamTechTimer[team]=0.f;teamTechProgress[team]=1.f;teamTechResearching[team]=false;teamTech[team]=2;
+            for(int id:buildingIds){Entity* b=get(id);if(b&&b->alive&&b->team==team&&b->bld.progress>=1.f){float oldMax=effectiveStats(*b,1).hp;float ratio=std::clamp(b->hp/std::max(1.f,oldMax),0.f,1.f);b->hp=std::max(1.f,effectiveStats(*b,2).hp*ratio);}}
+            for(int id:farmIds){Entity* f=get(id);if(f&&f->alive&&f->team==team&&f->bld.progress>=1.f){float oldMax=effectiveStats(*f,1).hp;float ratio=std::clamp(f->hp/std::max(1.f,oldMax),0.f,1.f);f->hp=std::max(1.f,effectiveStats(*f,2).hp*ratio);}}
+            emitSfx(SfxType::TechComplete,{0.f,0.f},team,false);}
+        }
+      }
+    }
+    syncFarmSlots();
+
+    aiTimer -= dt;
+    if (aiTimer <= 0.f) {
+      aiTimer = AI_THINK_INTERVAL;
+      aiThink();
+    }
+
+    for (int id : buildingIds) {
+      if (Entity* e = get(id)) {
+        e->bld.builders = 0;
+        e->bld.farmers = 0;
+        e->bld.deconstructors = 0;
+      }
+    }
+    for (int id : farmIds) {
+      if (Entity* e = get(id)) {
+        e->bld.builders = 0;
+        e->bld.farmers = 0;
+        e->bld.deconstructors = 0;
+      }
+    }
+
+    size_t unitCount = unitIds.size();
+    for (size_t i = 0; i < unitCount; i++) {
+      Entity* e = get(unitIds[i]);
+      if (e && e->alive) updateUnit(*e, dt);
+    }
+
+    size_t bldCount = buildingIds.size();
+    for (size_t i = 0; i < bldCount; i++) {
+      Entity* e = get(buildingIds[i]);
+      if (e && e->alive) updateStructure(*e, dt);
+    }
+    size_t farmCount = farmIds.size();
+    for (size_t i = 0; i < farmCount; i++) {
+      Entity* e = get(farmIds[i]);
+      if (e && e->alive) updateStructure(*e, dt);
+    }
+
+    cleanupDead();
+    resolveUnitOverlaps(dt);
+
+    int sp = 0, sa = 0;
+    auto countOwned = [&](const std::vector<int>& ids) {
+      for (int id : ids) {
+        const Entity* e = get(id);
+        if (e && e->alive && isOwnedStructure(*e)) (e->team == 0 ? sp : sa)++;
+      }
+    };
+    countOwned(buildingIds);
+    countOwned(farmIds);
+
+    if (sa == 0) {
+      state = 1;
+      emitSfx(SfxType::Victory, {0.f, 0.f}, 0, false);
+    } else if (sp == 0) {
+      state = 2;
+      emitSfx(SfxType::Defeat, {0.f, 0.f}, 0, false);
+    }
+  }
+  updateFog();
+}
+
+==================== C:\Users\Djahnis\Downloads\mini_rts\src\sim\Game.h ====================
+#pragma once
+
+#include "core/Balance.h"
+#include "core/Types.h"
+
+#include <deque>
+#include <random>
+#include <unordered_map>
+#include <vector>
+
+// État persistant de l'IA (économie adaptative, renseignement et micro-gestion).
+struct AIState {
+  enum class Posture { Opening, Defend, Attack };
+
+  Posture posture = Posture::Opening;
+  float gameTime = 0.f;
+  float macroTimer = 0.f;
+  float waveCooldown = 0.f;
+  float commitTimer = 0.f;
+
+  // Renseignement équitable (uniquement via la vision des unités/bâtiments et les dégâts subis)
+  Vec2 homePos{57.5f * Balance::TILE, 57.5f * Balance::TILE};
+  Vec2 rallyPos{51.5f * Balance::TILE, 51.5f * Balance::TILE};
+  Vec2 knownEnemyBase{6.5f * Balance::TILE, 6.5f * Balance::TILE};
+  bool enemyBaseFound = false;
+  Vec2 lastAlertPos{};
+  float alertTimer = 0.f;
+  bool rushDetected = false;
+  bool scoutBuilt = false;
+
+  int seenEnemyWorkers = 0;
+  int seenEnemyArchers = 0;
+  int seenEnemyWarriors = 0;
+  int seenEnemyScouts = 0;
+  std::vector<Vec2> lastKnownEnemyBlds;
+  std::vector<Vec2> scoutWaypoints;
+  size_t scoutIdx = 0;
+  int lastWaveSize = 0;
+
+  // Timers anti-hésitation pour la micro (retraite ouvriers / kiting archers / scout)
+  std::unordered_map<int, float> workerSafeTimer;
+  std::unordered_map<int, float> kiteCooldown;
+};
+
+// Simulation pure (aucune dépendance UI / SDL).
+struct World {
+  // Carte & brouillard
+  std::vector<uint8_t> terrain;   // 0 herbe, 1 roche
+  std::vector<uint8_t> blocked;   // non marchable (roche + structures solides, SANS fermes)
+  std::vector<uint8_t> occupied;  // placement bloqué (roche + TOUTES les structures)
+  std::vector<uint8_t> visible;
+  std::vector<uint8_t> explored;
+
+  // Stockage stable & index disjoints par catégorie
+  std::deque<Entity> ents;
+  std::unordered_map<int, Entity*> byId;
+  std::vector<int> unitIds;      // Worker, Archer, Scout, Warrior
+  std::vector<int> buildingIds;  // Hall, Barracks, Depot
+  std::vector<int> farmIds;      // Farm
+  std::vector<int> mineIds;      // Mine
+  std::vector<int> treeIds;      // Tree
+
+  // Effets visuels éphémères
+  std::vector<ClickPing> pings;
+  std::vector<ProjectileFX> projectiles;
+  std::vector<SfxEvent> sfx;
+
+  // État global de la partie
+  int nextId = 1;
+  bool dirtyDead = false;
+  int res[2][3] = {
+      {Balance::START_FOOD, Balance::START_WOOD, Balance::START_GOLD},
+      {Balance::START_FOOD, Balance::START_WOOD, Balance::START_GOLD},
+  };
+  int state = 0;  // 0 en cours, 1 victoire, 2 défaite
+  float aiTimer = 0.f;
+  int aiWave = Balance::AI_INITIAL_WAVE;
+  AIState ai;
+  unsigned int seedOffset = 0;
+  int teamTech[2] = {1, 1};
+  float teamTechTimer[2] = {0.f, 0.f};
+  float teamTechProgress[2] = {0.f, 0.f};
+  bool teamTechResearching[2] = {false, false};
+  std::mt19937 rng{1234};
+
+  // ── Ressources (Game.cpp) ──
+  int food(int team) const { return res[team][static_cast<int>(Res::Food)]; }
+  int wood(int team) const { return res[team][static_cast<int>(Res::Wood)]; }
+  int gold(int team) const { return res[team][static_cast<int>(Res::Gold)]; }
+  bool canAfford(int team, const Cost& c) const;
+  void spend(int team, const Cost& c);
+  void addRes(int team, Res r, int amount);
+
+  // ── Cycle de vie & indexation (Game.cpp) ──
+  void reset();
+  void update(float dt);
+  Entity* get(int id);
+  const Entity* get(int id) const;
+  Entity& add(Kind k, int team, Vec2 pos);
+  void indexEntity(const Entity& e);
+  void rebuildIndexes();
+  void cleanupDead();
+  void spawnWorker(Entity& hall);
+  int countUnits(int team) const;
+  int countQueuedUnits(int team) const;
+  void addPing(Vec2 pos, int r, int g, int b);
+  void addProjectile(Vec2 from, Vec2 to, float splashRadius, int r, int g, int b);
+  void emitSfx(SfxType type, Vec2 pos = {0.f, 0.f}, int team = -1, bool worldSpace = true);
+  void orderMove(Entity& e, Vec2 d, bool append = false);
+  bool popNextQueuedOrder(Entity& e);
+  void updateUnit(Entity& e, float dt);
+  void updateStructure(Entity& e, float dt);
+
+  // ── Carte, placement & brouillard (Map.cpp) ──
+  void init();
+  bool inMap(int x, int y) const;
+  bool isBlocked(int x, int y) const;
+  void stamp(const Entity& e, bool on);
+  Entity& addStructure(Kind k, int team, int tx, int ty, bool complete);
+  bool canPlace(Kind k, int tx, int ty, int team) const;
+  Entity* tryPlace(int team, Kind k, int tx, int ty);
+  void updateFog();
+  bool seen(const Entity& e) const;
+
+  // ── Pathfinding (Pathfinding.cpp) ──
+  bool nearestFree(int cx, int cy, Vec2 from, int& ox, int& oy, int maxR = 14) const;
+  bool nearestFreeAround(const Entity& t, Vec2 from, Vec2& out, int maxR = 12) const;
+  bool hasClearLine(Vec2 a, Vec2 b, float clearance) const;
+  std::vector<Vec2> findPath(Vec2 from, Vec2 to) const;
+  std::vector<Vec2> findPathEx(Vec2 from, Vec2 to, bool allowPartial, bool* outReached = nullptr) const;
+
+  // ── Collisions, steering & réservations (Collision.cpp) ──
+  bool isCircleBlocked(Vec2 pos, float radius) const;
+  void resolveWallOverlap(Entity& e) const;
+  void resolveUnitOverlaps(float dt);
+  bool isUnitOverlapping(Vec2 pos, float radius, int ignoreId = -1) const;
+  bool isOverlappingStationaryUnit(Vec2 pos, float radius, int ignoreId = -1) const;
+  bool isSpotReservedOrOccupied(Vec2 pos, float radius, int ignoreId = -1) const;
+  float worstOverlap(const Entity& mover, Vec2 pos) const;
+  bool moveUnitWithCollision(Entity& e, Vec2 delta);
+  bool findSpawnPos(const Entity& b, Vec2 prefer, Vec2& out, float unitRad) const;
+  bool findUnoccupiedNear(Vec2 near, float unitRad, int ignoreId, Vec2& out) const;
+  bool findFreeSpotNear(Vec2 center, float unitRad, int ignoreId, Vec2& out) const;
+  bool hasAdjacentFreeTile(const Entity& t) const;
+  bool findWorkSpotAround(const Entity& t, const Entity& worker, Vec2& out) const;
+  bool followPath(Entity& e, float dt);
+  void pathToEntity(Entity& e, const Entity& t);
+  void moveToward(Entity& e, const Entity& t, float dt);
+  float reachDist(const Entity& u, const Entity& t) const;
+
+  // ── Économie, fermes, construction & ralliement (Economy.cpp) ──
+  void syncFarmSlots();
+  void releaseFarmSlot(const Entity& worker);
+  int getFarmSlot(const Entity& farm, int workerId) const;
+  int claimFarmSlot(Entity& farm, int workerId);
+  Vec2 farmSlotPos(const Entity& farm, int slot) const;
+  bool isOnFarm(const Entity& u, const Entity& farm) const;
+
+  bool orderGather(Entity& e, int nodeId);
+  void orderBuild(Entity& e, int buildingId);
+  void orderDeconstruct(Entity& e, int buildingId);
+  bool startDeconstruct(Entity& b);
+  bool cancelDeconstruct(Entity& b);
+  bool startSelfDestruct(Entity& b);
+  bool cancelSelfDestruct(Entity& b);
+  void setRallyPoint(Entity& b, Vec2 worldPos, const Entity* clickedTarget);
+  void applyRallyToUnit(Entity& u, const Entity& b);
+
+  int countWorkersOnTarget(int targetId, int excludeWorkerId = -1) const;
+  int nearestMine(Vec2 p) const;
+  int nearestTree(Vec2 p, int excludeWorkerId = -1, int ignoreTreeId = -1) const;
+  int nearestReachableTree(Vec2 from, Vec2 preferNear, int excludeWorkerId = -1, int ignoreTreeId = -1) const;
+  int countAssignedFarmers(int farmId, int excludeWorkerId = -1) const;
+  int nearestFreeFarm(int team, Vec2 p, int excludeWorkerId = -1, float maxDist = 1e9f) const;
+  Entity* nearestDropOff(int team, Vec2 p);
+  int findNearbyBuildSite(Vec2 p, int team, float radius) const;
+
+  void updateGather(Entity& e, float dt);
+  void updateBuild(Entity& e, float dt);
+  void updateDeconstruct(Entity& e, float dt);
+  void updateRepair(Entity& e, float dt);
+  bool train(Entity& b);
+  bool train(Entity& b, Kind k);
+  bool startTech2(int team);
+  bool cancelTech2(int team);
+  bool startBarracksUpgrade(Entity& b);
+  bool cancelBuildingUpgrade(Entity& b);
+  bool startTowerUpgrade(Entity& b);
+  bool orderRepair(Entity& e, int buildingId);
+  bool cancelTrain(Entity& b, size_t queueIndex);
+  bool cancelBuild(Entity& b);
+  bool updateStructureEconomy(Entity& e, float dt);
+
+  // ── Combat & défense QG (Combat.cpp) ──
+  void orderAttack(Entity& e, int target, bool aut = false, bool keepAttackMove = false);
+  void orderAttackMove(Entity& e, Vec2 d, bool append = false);
+  int findEnemy(Vec2 p, int team, float radius, int mode) const;
+  int findEnemyInRange(const Entity& attacker, float range) const;
+  void hurt(Entity& t, float dmg);
+  void updateIdleCombat(Entity& e, float dt);
+  void updateAttackMove(Entity& e, float dt);
+  void updateAttack(Entity& e, float dt);
+  void updateStructureDefense(Entity& e, float dt);
+
+  // ── IA (AI.cpp) ──
+  void aiOnDamaged(const Entity& t);
+  void aiThink();
+};

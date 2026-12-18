@@ -186,7 +186,7 @@ struct World {
   bool startBarracksUpgrade(Entity& b);
   bool cancelBuildingUpgrade(Entity& b);
   bool startTowerUpgrade(Entity& b);
-  void orderRepair(Entity& e, int buildingId);
+  bool orderRepair(Entity& e, int buildingId);
   bool cancelTrain(Entity& b, size_t queueIndex);
   bool cancelBuild(Entity& b);
   bool updateStructureEconomy(Entity& e, float dt);

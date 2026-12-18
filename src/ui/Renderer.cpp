@@ -14,6 +14,19 @@ const char* tr(const UIState& ui, const char* french, const char* english) {
   return ui.language == Language::English ? english : french;
 }
 
+std::string costLabel(const UIState& ui, const Cost& cost) {
+  std::string out;
+  auto append = [&](int value, const char* french, const char* english) {
+    if (value <= 0) return;
+    if (!out.empty()) out += " / ";
+    out += std::to_string(value) + " " + tr(ui, french, english);
+  };
+  append(cost.food, "NOURR.", "FOOD");
+  append(cost.wood, "BOIS", "WOOD");
+  append(cost.gold, "OR", "GOLD");
+  return out.empty() ? "0" : out;
+}
+
 void teamColor(int team, int& R, int& G, int& B) {
   if (team == 0) { R = 70; G = 130; B = 255; }
   else if (team == 1) { R = 235; G = 70; B = 60; }
@@ -189,14 +202,16 @@ void drawEntity(SDL_Renderer* r, const World& w, const UIState& ui, const Entity
     if (selected) {
       Draw::frame(r, px - 2, py - 2, sz + 4, sz + 4, 255, 255, 255);
       Draw::frame(r, px - 3, py - 3, sz + 6, sz + 6, 255, 255, 255);
-      if (e.kind == Kind::Hall && e.bld.progress >= 1.f) {
+      if (e.bld.progress >= 1.f && (e.kind == Kind::Hall || e.kind == Kind::WatchTower || e.kind == Kind::GuardTower)) {
+        const Stats es=effectiveStats(e,w.teamTech[e.team>=0&&e.team<2?e.team:0]);
         SDL_SetRenderDrawColor(r, 255, 200, 80, 110);
-        Draw::circle(r, sx, sy, static_cast<int>(s.range + s.tiles * TILE * 0.5f));
+        Draw::circle(r, sx, sy, static_cast<int>(es.range + es.tiles * TILE * 0.5f));
       }
     }
-    if (!isResourceNode(e) && e.hp < s.hp) {
+    const Stats es=effectiveStats(e,w.teamTech[e.team>=0&&e.team<2?e.team:0]);
+    if (!isResourceNode(e) && e.hp < es.hp) {
       Draw::rect(r, px, py - 7, sz, 4, 60, 0, 0);
-      Draw::rect(r, px, py - 7, static_cast<int>(sz * e.hp / s.hp), 4, 60, 220, 60);
+      Draw::rect(r, px, py - 7, static_cast<int>(sz * std::clamp(e.hp/es.hp,0.f,1.f)), 4, 60, 220, 60);
     }
     return;
   }
@@ -567,17 +582,54 @@ void drawMinimapAndHud(SDL_Renderer* r, const World& w, const UIState& ui) {
           header = std::string(tr(ui, "DESTR. ", "SELF-DESTRUCT: ")) + std::to_string(secs) +
                    tr(ui, "S - [X] ANNULER (0%)", "S - [X] CANCEL (0%)");
         } else if (e->team == 0 && e->bld.deconstructing) {
-          header = tr(ui, "DEMANT. (75%) - [X] STOP | [CTRL+D] 0%",
-                          "DECONSTRUCTING (75%) - [X] STOP | [CTRL+D] 0%");
+          header = tr(ui, "DEMANT. (60%) - [X] STOP | [CTRL+D] 0%",
+                          "DECONSTRUCTING (60%) - [X] STOP | [CTRL+D] 0%");
         } else {
+          bool hasCompletedBarracks = false;
+          if (e->kind == Kind::Hall) {
+            for (int id : w.buildingIds) {
+              if (const Entity* b = w.get(id)) {
+                if (b->alive && b->team == 0 && b->kind == Kind::Barracks &&
+                    b->bld.progress >= 1.f && !b->bld.deconstructing) {
+                  hasCompletedBarracks = true;
+                  break;
+                }
+              }
+            }
+          }
           switch (e->kind) {
             case Kind::Worker:   header = tr(ui, "CONSTRUCTEUR - SHIFT+CLIC: FILE DEPLACEMENT", "WORKER - SHIFT+CLICK: MOVE QUEUE"); break;
             case Kind::Archer:   header = tr(ui, "ARCHER - [F] FIGHT-DEPL. / SHIFT+CLIC: FILE", "ARCHER - [F] ATTACK-MOVE / SHIFT+CLICK: QUEUE"); break;
             case Kind::Scout:    header = tr(ui, "ECLAIREUR - VISION / SHIFT+CLIC: FILE", "SCOUT - WIDE VISION / SHIFT+CLICK: QUEUE"); break;
             case Kind::Warrior:  header = tr(ui, "GUERRIER - [F] FIGHT-DEPL. / SHIFT+CLIC: FILE", "WARRIOR - [F] ATTACK-MOVE / SHIFT+CLICK: QUEUE"); break;
-            case Kind::Hall:     header = e->bld.progress < 1.f ? tr(ui, "QG (CHANTIER) - [X] 100% | [CTRL+D] 0%", "HALL (BUILDING) - [X] 100% | [CTRL+D] 0%") : tr(ui, "QG - [Q] OUVR. [E] ECL. | [R] DEM. [CTRL+D]", "HALL - [Q] WRK [E] SCOUT | [R] DEC. [CTRL+D]"); break;
+            case Kind::Militia: header = tr(ui, "MILICE", "MILITIA"); break;
+            case Kind::Pikeman: header = tr(ui, "PIQUIER", "PIKEMAN"); break;
+            case Kind::Musketeer: header = tr(ui, "MOUSQUETTAIRE", "MUSKETEER"); break;
+            case Kind::Skirmisher: header = tr(ui, "TIREUR", "SKIRMISHER"); break;
+            case Kind::Hussar: header = tr(ui, "HUSSARD", "HUSSAR"); break;
+            case Kind::Dragoon: header = tr(ui, "DRAGON", "DRAGOON"); break;
+            case Kind::Grenadier: header = tr(ui, "GRENADE", "GRENADIER"); break;
+            case Kind::Falconet: header = tr(ui, "FALCONET", "FALCONET"); break;
+            case Kind::WatchTower: header = tr(ui, "TOUR DE Garde", "WATCH TOWER"); break;
+            case Kind::GuardTower: header = tr(ui, "TOUR DE GARDE", "GUARD TOWER"); break;
+            case Kind::Stable: header = tr(ui, "ÉCURIE", "STABLE"); break;
+            case Kind::Foundry: header = tr(ui, "FOUNDERIE", "FOUNDRY"); break;
+            case Kind::Hall:
+              if (e->bld.progress < 1.f) {
+                header = tr(ui, "QG (CHANTIER) - [X] 100% | [CTRL+D] 0%", "HALL (BUILDING) - [X] 100% | [CTRL+D] 0%");
+              } else if (w.teamTech[0] >= 2) {
+                header = tr(ui, "QG - TECH 2 TERMINÉE", "HALL - TECH 2 COMPLETE");
+              } else if (w.teamTechResearching[0]) {
+                header = tr(ui, "QG - [G] TECH 2 EN COURS", "HALL - [G] TECH 2 RESEARCHING");
+              } else if (!hasCompletedBarracks) {
+                header = tr(ui, "QG - [G] TECH 2: PRÉREQUIS CASERNE TERMINÉE", "HALL - [G] TECH 2: REQUIRES COMPLETED BARRACKS");
+              } else {
+                header = std::string(tr(ui, "QG - [G] TECH 2 (", "HALL - [G] TECH 2 (")) +
+                         costLabel(ui, Cost{200, 0, 150}) + tr(ui, ")", ")");
+              }
+              break;
             case Kind::Barracks: header = e->bld.progress < 1.f ? tr(ui, "CASERNE (CHANTIER) - [X] 100% | [CTRL+D]", "BARRACKS (BUILDING) - [X] 100% | [CTRL+D]") : tr(ui, "CASERNE - [Q] ARCH. [E] GUER. | [R] DEM. [CTRL+D]", "BARRACKS - [Q] ARCH [E] WARR | [R] DEC. [CTRL+D]"); break;
-            case Kind::Depot:    header = e->bld.progress < 1.f ? tr(ui, "DEPOT (CHANTIER) - [X] 100% | [CTRL+D]", "DEPOT (BUILDING) - [X] 100% | [CTRL+D]") : tr(ui, "DEPOT - [R] DEM. 75% | [CTRL+D] DETR.", "DEPOT - [R] DECON. 75% | [CTRL+D] DESTROY"); break;
+            case Kind::Depot:    header = e->bld.progress < 1.f ? tr(ui, "DEPOT (CHANTIER) - [X] 100% | [CTRL+D]", "DEPOT (BUILDING) - [X] 100% | [CTRL+D]") : tr(ui, "DEPOT - [R] DEM. 60% | [CTRL+D] DETR.", "DEPOT - [R] DECON. 60% | [CTRL+D] DESTROY"); break;
             case Kind::Farm:     header = e->bld.progress < 1.f ? tr(ui, "FERME (CHANTIER) - [X] 100% | [CTRL+D]", "FARM (BUILDING) - [X] 100% | [CTRL+D]") : tr(ui, "FERME (MAX 2) - [R] DEM. | [CTRL+D] 0%", "FARM (MAX 2) - [R] DECON. | [CTRL+D] 0%"); break;
             case Kind::Mine:     header = tr(ui, "MINE D OR", "GOLD MINE"); break;
             case Kind::Tree:     header = tr(ui, "ARBRE", "TREE"); break;
@@ -627,8 +679,8 @@ void drawMainMenu(SDL_Renderer* r, const UIState& ui) {
                      tr(ui, "[F] FERME  [E] DEPOT  [B] CASERNE  [H] QG  |  [Q]/[E] PRODUIRE",
                          "[F] FARM  [E] DEPOT  [B] BARRACKS  [H] HALL  |  [Q]/[E] TRAIN"), 1, 185, 195, 210);
   Draw::textCentered(r, SCREEN_W / 2, hy + 100,
-                     tr(ui, "[R] DEMANTELER (75%)  |  [CTRL+D] DETRUIRE (0%, 4S)  |  [X] ANNULER",
-                         "[R] DECONSTRUCT (75%)  |  [CTRL+D] DESTROY (0%, 4S)  |  [X] CANCEL"), 1, 185, 195, 210);
+                     tr(ui, "[R] DEMANTELER (60%)  |  [CTRL+D] DETRUIRE (0%, 4S)  |  [X] ANNULER",
+                         "[R] DECONSTRUCT (60%)  |  [CTRL+D] DESTROY (0%, 4S)  |  [X] CANCEL"), 1, 185, 195, 210);
   Draw::textCentered(r, SCREEN_W / 2, hy + 120,
                      tr(ui, "[ECHAP] PAUSE  |  WASD/FLECHES: CAM  |  MOLETTE/+/-: ZOOM  |  [M]: SON",
                          "[ESC] PAUSE  |  WASD/ARROWS: CAMERA  |  WHEEL/+/-: ZOOM  |  [M]: SOUND"), 1, 185, 195, 210);
@@ -740,15 +792,16 @@ std::vector<UIButton> activeButtons(const World& w, const UIState& ui) {
                    UIAction::AttackMoveMode, true, -1, ui.attackMoveMode ? 2 : 0});
   } else if (hasCombat && hasWorkers) {
     out.push_back({18,  y, 156, 46, tr(ui, "[F] FIGHT", "[F] FIGHT"), tr(ui, "ARMEE", "ARMY"), UIAction::AttackMoveMode, true, -1, ui.attackMoveMode ? 2 : 0});
-    out.push_back({182, y, 108, 46, tr(ui, "FERME", "FARM"), tr(ui, "60B", "60W"), UIAction::PlaceFarm, w.canAfford(0, stats(Kind::Farm).cost)});
-    out.push_back({298, y, 108, 46, tr(ui, "[E] DEPOT", "[E] DEPOT"), tr(ui, "75B", "75W"), UIAction::PlaceDepot, w.canAfford(0, stats(Kind::Depot).cost)});
-    out.push_back({414, y, 114, 46, tr(ui, "[B] CAS.", "[B] BARR."), tr(ui, "200B", "200W"), UIAction::PlaceBarracks, w.canAfford(0, stats(Kind::Barracks).cost)});
-    out.push_back({536, y, 108, 46, tr(ui, "[H] QG", "[H] HALL"), tr(ui, "500B 200O", "500W 200G"), UIAction::PlaceHall, w.canAfford(0, stats(Kind::Hall).cost)});
+    out.push_back({182, y, 108, 46, tr(ui, "FERME", "FARM"), costLabel(ui, stats(Kind::Farm).cost), UIAction::PlaceFarm, w.canAfford(0, stats(Kind::Farm).cost)});
+    out.push_back({298, y, 108, 46, tr(ui, "[E] DEPOT", "[E] DEPOT"), costLabel(ui, stats(Kind::Depot).cost), UIAction::PlaceDepot, w.canAfford(0, stats(Kind::Depot).cost)});
+    out.push_back({414, y, 114, 46, tr(ui, "[B] CAS.", "[B] BARR."), costLabel(ui, stats(Kind::Barracks).cost), UIAction::PlaceBarracks, w.canAfford(0, stats(Kind::Barracks).cost)});
+    out.push_back({536, y, 108, 46, tr(ui, "[H] QG", "[H] HALL"), costLabel(ui, stats(Kind::Hall).cost), UIAction::PlaceHall, w.canAfford(0, stats(Kind::Hall).cost)});
   } else if (hasWorkers) {
-    out.push_back({18,  y, 142, 46, tr(ui, "[F] FERME", "[F] FARM"), "60 " + std::string(tr(ui, "BOIS", "WOOD")), UIAction::PlaceFarm, w.canAfford(0, stats(Kind::Farm).cost)});
-    out.push_back({170, y, 142, 46, tr(ui, "[E] DEPOT", "[E] DEPOT"), "75 " + std::string(tr(ui, "BOIS", "WOOD")), UIAction::PlaceDepot, w.canAfford(0, stats(Kind::Depot).cost)});
-    out.push_back({322, y, 162, 46, tr(ui, "[B] CASERNE", "[B] BARRACKS"), "200 " + std::string(tr(ui, "BOIS", "WOOD")), UIAction::PlaceBarracks, w.canAfford(0, stats(Kind::Barracks).cost)});
-    out.push_back({494, y, 150, 46, tr(ui, "[H] QG", "[H] HALL"), tr(ui, "500 BOIS / 200 OR", "500 WOOD / 200 GOLD"), UIAction::PlaceHall, w.canAfford(0, stats(Kind::Hall).cost)});
+    out.push_back({18, y, 142, 46, tr(ui, "[V] REPARER", "[V] REPAIR"), tr(ui, "OUVRIER", "WORKER"), UIAction::RepairMode, true, -1, ui.repairMode ? 2 : 0});
+    out.push_back({170,  y, 142, 46, tr(ui, "[F] FERME", "[F] FARM"), costLabel(ui, stats(Kind::Farm).cost), UIAction::PlaceFarm, w.canAfford(0, stats(Kind::Farm).cost)});
+    out.push_back({322, y, 142, 46, tr(ui, "[E] DEPOT", "[E] DEPOT"), costLabel(ui, stats(Kind::Depot).cost), UIAction::PlaceDepot, w.canAfford(0, stats(Kind::Depot).cost)});
+    out.push_back({474, y, 162, 46, tr(ui, "[B] CASERNE", "[B] BARRACKS"), costLabel(ui, stats(Kind::Barracks).cost), UIAction::PlaceBarracks, w.canAfford(0, stats(Kind::Barracks).cost)});
+    out.push_back({646, y, 150, 46, tr(ui, "[H] QG", "[H] HALL"), costLabel(ui, stats(Kind::Hall).cost), UIAction::PlaceHall, w.canAfford(0, stats(Kind::Hall).cost)});
   } else {
     bool hasProd = Input::hasProducerSelected(w, ui);
     bool hasSite = Input::hasUnderConstructionSelected(w, ui);
@@ -777,12 +830,12 @@ std::vector<UIButton> activeButtons(const World& w, const UIState& ui) {
         if (b->kind == Kind::Hall) {
           out.push_back({18, y, 116, 46,
                          tr(ui, "[Q] OUVR.", "[Q] WRK"),
-                         tr(ui, "100N", "100F"),
+                         costLabel(ui, stats(Kind::Worker).cost),
                          UIAction::TrainUnit,
                          w.canAfford(0, stats(Kind::Worker).cost)});
           out.push_back({140, y, 116, 46,
                          tr(ui, "[E] ECL.", "[E] SCOUT"),
-                         tr(ui, "45N", "45F"),
+                         costLabel(ui, stats(Kind::Scout).cost),
                          UIAction::TrainScout,
                          w.canAfford(0, stats(Kind::Scout).cost)});
           qStartX = 264;
@@ -791,12 +844,12 @@ std::vector<UIButton> activeButtons(const World& w, const UIState& ui) {
         } else {
           out.push_back({18, y, 116, 46,
                          tr(ui, "[Q] ARCH.", "[Q] ARCH"),
-                         tr(ui, "90N/40B", "90F/40W"),
+                         costLabel(ui, stats(Kind::Archer).cost),
                          UIAction::TrainUnit,
                          w.canAfford(0, stats(Kind::Archer).cost)});
           out.push_back({140, y, 116, 46,
                          tr(ui, "[E] GUER.", "[E] WARR"),
-                         tr(ui, "100N/25O", "100F/25G"),
+                         costLabel(ui, stats(Kind::Warrior).cost),
                          UIAction::TrainWarrior,
                          w.canAfford(0, stats(Kind::Warrior).cost)});
           qStartX = 264;
@@ -808,11 +861,20 @@ std::vector<UIButton> activeButtons(const World& w, const UIState& ui) {
           if (b->bld.queue[q] == Kind::Worker) unitTag = tr(ui, "C", "W");
           else if (b->bld.queue[q] == Kind::Scout) unitTag = tr(ui, "E", "S");
           else if (b->bld.queue[q] == Kind::Warrior) unitTag = tr(ui, "G", "WR");
+          else if (b->bld.queue[q] == Kind::Militia) unitTag="M";
+          else if (b->bld.queue[q] == Kind::Pikeman) unitTag="P";
+          else if (b->bld.queue[q] == Kind::Musketeer) unitTag="MK";
+          else if (b->bld.queue[q] == Kind::Skirmisher) unitTag="SK";
+          else if (b->bld.queue[q] == Kind::Hussar) unitTag="H";
+          else if (b->bld.queue[q] == Kind::Dragoon) unitTag="D";
+          else if (b->bld.queue[q] == Kind::Grenadier) unitTag="G";
+          else if (b->bld.queue[q] == Kind::Falconet) unitTag="F";
+          else if (b->bld.queue[q] == Kind::Archer) unitTag="A";
           out.push_back({qStartX + static_cast<int>(q) * qStep, SCREEN_H - 52, qWidth, 36,
                          unitTag, "X", UIAction::CancelQueue, true,
                          static_cast<int>(q), 2});
         }
-        out.push_back({452, y, 96, 46, tr(ui, "[R] DEM", "[R] DECON"), "75%",
+        out.push_back({452, y, 96, 46, tr(ui, "[R] DEM", "[R] DECON"),         "60%",
                        UIAction::DeconstructBuild, true, -1, 1});
         out.push_back({556, y, 90, 46, "CTRL+D", "0% (4S)",
                        UIAction::SelfDestructBuild, true, -1, 2});
@@ -835,8 +897,8 @@ std::vector<UIButton> activeButtons(const World& w, const UIState& ui) {
           std::string lbl = tr(ui, "[Q] PRODUIRE", "[Q] TRAIN");
           std::string sub = tr(ui, "SEL. MIXTE", "MIXED SEL.");
           int bw = 172;
-          if (hasHall && !hasBar) { lbl = tr(ui, "[Q] CONSTR.", "[Q] WORKER"); sub = tr(ui, "100 NOURR.", "100 FOOD"); bw = 152; }
-          else if (hasBar && !hasHall) { lbl = "[Q] ARCHER"; sub = tr(ui, "90N / 40B", "90F / 40W"); bw = 148; }
+          if (hasHall && !hasBar) { lbl = tr(ui, "[Q] CONSTR.", "[Q] WORKER"); sub = costLabel(ui, stats(Kind::Worker).cost); bw = 152; }
+          else if (hasBar && !hasHall) { lbl = "[Q] ARCHER"; sub = costLabel(ui, stats(Kind::Archer).cost); bw = 148; }
           pbs.push_back({bw, lbl, sub, UIAction::TrainUnit, canAny, 0});
 
           if (hasHall) {
@@ -844,10 +906,36 @@ std::vector<UIButton> activeButtons(const World& w, const UIState& ui) {
                            tr(ui, "45 NOURR.", "45 FOOD"),
                            UIAction::TrainScout,
                            w.canAfford(0, stats(Kind::Scout).cost), 0});
+
+            bool hasCompletedBarracks = false;
+            for (int id : w.buildingIds) {
+              if (const Entity* b = w.get(id)) {
+                if (b->alive && b->team == 0 && b->kind == Kind::Barracks &&
+                    b->bld.progress >= 1.f && !b->bld.deconstructing) {
+                  hasCompletedBarracks = true;
+                  break;
+                }
+              }
+            }
+            Cost techCost{200, 0, 150};
+            std::string techSub;
+            if (w.teamTech[0] >= 2) {
+              techSub = tr(ui, "TERMINE", "COMPLETE");
+            } else if (w.teamTechResearching[0]) {
+              techSub = tr(ui, "RECHERCHE...", "RESEARCHING...");
+            } else if (!hasCompletedBarracks) {
+              techSub = tr(ui, "REQUIS: CASERNE", "REQUIRES: BARRACKS");
+            } else {
+              techSub = costLabel(ui, techCost);
+            }
+            pbs.push_back({176, tr(ui, "[G] TECH 2", "[G] TECH 2"), techSub,
+                           UIAction::AdvanceTech2,
+                           w.teamTech[0] < 2 && !w.teamTechResearching[0] &&
+                           hasCompletedBarracks && w.canAfford(0, techCost), 1});
           }
           if (hasBar) {
             pbs.push_back({148, tr(ui, "[E] GUER.", "[E] WARR"),
-                           tr(ui, "100N / 25O", "100F / 25G"),
+                           costLabel(ui, stats(Kind::Warrior).cost),
                            UIAction::TrainWarrior,
                            w.canAfford(0, stats(Kind::Warrior).cost), 0});
           }
@@ -862,7 +950,7 @@ std::vector<UIButton> activeButtons(const World& w, const UIState& ui) {
           pbs.push_back({156, tr(ui, "[X] ANNULER", "[X] CANCEL"), tr(ui, "REMB. 100%", "REFUND 100%"), UIAction::CancelBuild, true, 2});
         }
         if (hasDecon) {
-          pbs.push_back({154, tr(ui, "[R] DEMANT.", "[R] DECON"), tr(ui, "REMB. 75%", "REFUND 75%"), UIAction::DeconstructBuild, true, 1});
+          pbs.push_back({154, tr(ui, "[R] DEMANT.", "[R] DECON"), tr(ui, "REMB. 60%", "REFUND 60%"), UIAction::DeconstructBuild, true, 1});
         }
         if (hasSDReady && !hasSDActive) {
           pbs.push_back({116, "CTRL+D", "0% (4S)", UIAction::SelfDestructBuild, true, 2});
@@ -921,7 +1009,9 @@ void render(SDL_Renderer* r, const World& w, const UIState& ui) {
     if (b.action == UIAction::CancelQueue && b.payload == 0 && ui.sel.size() == 1) {
       if (const Entity* prod = w.get(ui.sel[0])) {
         if (!prod->bld.queue.empty()) {
-          float ratio = std::clamp(prod->bld.trainTimer / stats(prod->bld.queue[0]).time, 0.f, 1.f);
+          float trainTime=stats(prod->bld.queue[0]).time;
+          if(prod->kind==Kind::Barracks&&prod->bld.tier>=2)trainTime*=0.8f;
+          float ratio = std::clamp(prod->bld.trainTimer / trainTime, 0.f, 1.f);
           Draw::rect(r, b.x + 2, b.y + b.h - 4, static_cast<int>((b.w - 4) * ratio), 3, 95, 220, 255);
         }
       }

@@ -194,6 +194,7 @@ bool World::startDeconstruct(Entity& b) {
   if (!b.alive || !isOwnedStructure(b) || b.bld.progress < 1.f || b.bld.deconstructing) {
     return false;
   }
+  if (b.bld.upgrading) cancelBuildingUpgrade(b);
   b.bld.deconstructing = true;
   b.bld.selfDestructing = false;
   b.bld.selfDestructTimer = 0.f;
@@ -815,10 +816,15 @@ void World::updateDeconstruct(Entity& e, float dt) {
 
 bool World::startTech2(int team) {
   if (teamTech[team] >= 2 || teamTechResearching[team]) return false;
-  bool barracks = false;
+  bool hall=false, barracks=false;
+  for (int id : buildingIds) {
+    Entity* h=get(id);
+    if(h&&h->alive&&h->team==team&&h->kind==Kind::Hall&&h->bld.progress>=1.f&&!h->bld.deconstructing&&!h->bld.selfDestructing){hall=true;break;}
+  }
+  if(!hall)return false;
   for (int id : buildingIds) {
     Entity* b = get(id);
-    if (b && b->alive && b->team == team && b->kind == Kind::Barracks && b->bld.progress >= 1.f) { barracks = true; break; }
+    if (b && b->alive && b->team == team && b->kind == Kind::Barracks && b->bld.progress >= 1.f && !b->bld.deconstructing && !b->bld.selfDestructing) { barracks = true; break; }
   }
   if (!barracks) return false;
   Cost c{200,0,150};
@@ -834,14 +840,15 @@ bool World::cancelTech2(int team) {
 }
 
 bool World::startBarracksUpgrade(Entity& b) {
-  if (teamTech[b.team] < 2 || b.kind != Kind::Barracks || b.bld.tier >= 2 || b.bld.upgrading) return false;
+  if (!b.alive || b.team<0 || b.team>1 || teamTech[b.team] < 2 || b.kind != Kind::Barracks || b.bld.progress<1.f || b.bld.deconstructing || b.bld.selfDestructing || b.bld.tier >= 2 || b.bld.upgrading) return false;
   Cost c{0,100,80}; if (!canAfford(b.team,c)) return false;
   spend(b.team,c); b.bld.upgrading=true; b.bld.upgradeTimer=15.f; b.bld.upgradeDuration=15.f; b.bld.upgradeCost=c;
+  for(Kind k:b.bld.queue){const Cost& uc=stats(k).cost;addRes(b.team,Res::Food,uc.food);addRes(b.team,Res::Wood,uc.wood);addRes(b.team,Res::Gold,uc.gold);}
   b.bld.queue.clear(); b.bld.trainTimer=0.f; emitSfx(SfxType::UpgradeStart,b.pos,b.team,true); return true;
 }
 
 bool World::startTowerUpgrade(Entity& b) {
-  if (teamTech[b.team] < 2 || b.kind != Kind::WatchTower || b.bld.upgrading) return false;
+  if (!b.alive || b.team<0 || b.team>1 || teamTech[b.team] < 2 || b.kind != Kind::WatchTower || b.bld.progress<1.f || b.bld.deconstructing || b.bld.selfDestructing || b.bld.upgrading) return false;
   Cost c{0,80,70}; if (!canAfford(b.team,c)) return false;
   spend(b.team,c); b.bld.upgrading=true; b.bld.upgradeTimer=14.f; b.bld.upgradeDuration=14.f; b.bld.upgradeCost=c;
   emitSfx(SfxType::UpgradeStart,b.pos,b.team,true); return true;
@@ -853,35 +860,71 @@ bool World::cancelBuildingUpgrade(Entity& b) {
   b.bld.upgrading=false; b.bld.upgradeTimer=0.f; b.bld.upgradeDuration=0.f; b.bld.upgradeCost={}; return true;
 }
 
-void World::orderRepair(Entity& e, int buildingId) {
-  if (e.kind != Kind::Worker) return;
-  Entity* b=get(buildingId); if (!b || !b->alive || b->team!=e.team || !isStructure(*b) || b->bld.progress<1.f) return;
-  if (b->bld.timeSinceDamaged<8.f) { emitSfx(SfxType::Error,b->pos,e.team,true); return; }
-  if (e.hp<=0.f) return;
+bool World::orderRepair(Entity& e, int buildingId) {
+  if (e.kind != Kind::Worker) return false;
+  Entity* b=get(buildingId); if (!b || !b->alive || b->team!=e.team || !isStructure(*b) || b->bld.progress<1.f) return false;
+  if (b->hp >= effectiveStats(*b, teamTech[b->team]).hp) return false;
+  if (b->bld.timeSinceDamaged<8.f) { emitSfx(SfxType::Error,b->pos,e.team,true); return false; }
+  if (e.hp<=0.f) return false;
   releaseFarmSlot(e); e.move.attackMove=false; e.move.queue.clear(); e.order=Order::Repair; e.target=buildingId;
   e.move.path.clear(); e.move.pathIdx=0; pathToEntity(e,*b);
+  return true;
 }
 
 void World::updateRepair(Entity& e,float dt) {
   Entity* b=get(e.target); if (!b || !b->alive || b->team!=e.team || b->bld.progress<1.f) { e.order=Order::None;e.target=-1;return; }
   float maxHp=effectiveStats(*b,teamTech[b->team]).hp;
-  if (b->hp>=maxHp || b->bld.timeSinceDamaged<8.f) { e.order=Order::None;e.target=-1;b->bld.repairing=false;return; }
-  if (dist(e.pos,b->pos)>reachDist(e,*b)+32.f) { if (e.move.repath<=0.f){e.move.repath=0.25f;pathToEntity(e,*b);} return; }
+  if (b->hp>=maxHp || b->bld.timeSinceDamaged<8.f) { e.order=Order::None;e.target=-1;e.move.path.clear();e.move.pathIdx=0;b->bld.repairing=false;return; }
+
+  if (reachDist(e,*b)>TILE*1.2f) {
+    if (e.move.path.empty() || e.move.pathIdx>=e.move.path.size()) pathToEntity(e,*b);
+    followPath(e,dt);
+    return;
+  }
+
+  e.move.path.clear();
+  e.move.pathIdx=0;
+  e.move.dest=e.pos;
   b->bld.repairing=true;
-  int workers=0; for(int uid:unitIds){Entity* u=get(uid);if(u&&u->alive&&u->order==Order::Repair&&u->target==b->id)workers++;}
-  float rate=25.f;if(workers>=2)rate+=15.f;if(workers>=3)rate+=10.f*float(workers-2);
+
+  int activeWorkers=0;
+  int ownerId=-1;
+  for(int uid:unitIds){
+    Entity* u=get(uid);
+    if(!u||!u->alive||u->order!=Order::Repair||u->target!=b->id)continue;
+    if(reachDist(*u,*b)<=TILE*1.2f){activeWorkers++;if(ownerId<0||u->id<ownerId)ownerId=u->id;}
+  }
+  if(activeWorkers<=0){e.order=Order::None;e.target=-1;b->bld.repairing=false;return;}
+
+  e.actionAnim=std::fmod(e.actionAnim+dt*8.f,6.2831853f);
+  if(e.id!=ownerId)return;
+
+  float rate=25.f;
+  if(activeWorkers>=2)rate+=15.f;
+  if(activeWorkers>=3)rate+=10.f*float(activeWorkers-2);
   float amount=std::min(maxHp-b->hp,rate*dt);
-  Cost invested=stats(b->kind).cost; // base cost; upgrade cost omitted here but UI can track total later
-  float repairFood=0.60f*invested.food*(amount/maxHp);
-  float repairWood=0.60f*invested.wood*(amount/maxHp);
-  float repairGold=0.60f*invested.gold*(amount/maxHp);
-  if (res[e.team][0]+0.0001f<repairFood || res[e.team][1]+0.0001f<repairWood || res[e.team][2]+0.0001f<repairGold) {e.order=Order::None;e.target=-1;b->bld.repairing=false;return;}
-  res[e.team][0]-=static_cast<int>(std::ceil(repairFood)); res[e.team][1]-=static_cast<int>(std::ceil(repairWood)); res[e.team][2]-=static_cast<int>(std::ceil(repairGold));
+
+  Cost invested=stats(b->kind).cost;
+  if(b->bld.tier>=2 && b->kind==Kind::Barracks){invested.wood+=100;invested.gold+=80;}
+  if(b->kind==Kind::GuardTower){invested=stats(Kind::GuardTower).cost;}
+
+  int deduct[3]={0,0,0};
+  float nextFrac[3];
+  for(int r=0;r<3;r++){
+    int total=(r==0?invested.food:r==1?invested.wood:invested.gold);
+    nextFrac[r]=b->bld.repairCostFrac[r]+0.60f*float(total)*(amount/maxHp);
+    deduct[r]=static_cast<int>(std::floor(nextFrac[r]));
+  }
+  if(res[e.team][0]<deduct[0]||res[e.team][1]<deduct[1]||res[e.team][2]<deduct[2]){
+    e.order=Order::None;e.target=-1;e.move.path.clear();e.move.pathIdx=0;b->bld.repairing=false;return;
+  }
+  for(int r=0;r<3;r++) b->bld.repairCostFrac[r]=nextFrac[r]-static_cast<float>(deduct[r]);
+  res[e.team][0]-=deduct[0];res[e.team][1]-=deduct[1];res[e.team][2]-=deduct[2];
   b->hp=std::min(maxHp,b->hp+amount);
 }
 
 bool World::train(Entity& b, Kind k) {
-  if (!b.alive || b.bld.progress < 1.f || b.bld.deconstructing || b.bld.selfDestructing) {
+  if (!b.alive || b.bld.progress < 1.f || b.bld.deconstructing || b.bld.selfDestructing || b.bld.upgrading) {
     return false;
   }
   bool allowed = (b.kind == Kind::Hall && (k == Kind::Worker || k == Kind::Scout)) ||
@@ -989,7 +1032,7 @@ bool World::updateStructureEconomy(Entity& e, float dt) {
         float hpRatio = std::clamp(e.hp / std::max(1.f, effectiveStats(e, teamTech[e.team]).hp), 0.f, 1.f);
         Cost invested = s.cost;
         if (e.bld.tier >= 2 && e.kind == Kind::Barracks) { invested.wood += 100; invested.gold += 80; }
-        if (e.kind == Kind::GuardTower) { invested.wood += 80; invested.gold += 70; }
+        if (e.kind == Kind::GuardTower) { invested = stats(Kind::GuardTower).cost; }
         addRes(e.team, Res::Food, static_cast<int>(invested.food * DECONSTRUCT_REFUND_RATE * hpRatio));
         addRes(e.team, Res::Wood, static_cast<int>(invested.wood * DECONSTRUCT_REFUND_RATE * hpRatio));
         addRes(e.team, Res::Gold, static_cast<int>(invested.gold * DECONSTRUCT_REFUND_RATE * hpRatio));
@@ -1040,10 +1083,13 @@ bool World::updateStructureEconomy(Entity& e, float dt) {
       e.bld.upgrading=false; e.bld.upgradeTimer=0.f;
       if (e.kind == Kind::Barracks) {
         e.bld.tier=2;
-        e.hp=effectiveStats(e,teamTech[e.team]).hp;
+        float oldMax=stats(e.kind).hp;
+        float ratio=std::clamp(e.hp/std::max(1.f,oldMax),0.f,1.f);
+        e.hp=std::max(1.f,effectiveStats(e,teamTech[e.team]).hp*ratio);
       } else if (e.kind == Kind::WatchTower) {
+        float ratio=std::clamp(e.hp/std::max(1.f,stats(Kind::WatchTower).hp),0.f,1.f);
         e.kind=Kind::GuardTower; e.bld.tier=2;
-        e.hp=effectiveStats(e,teamTech[e.team]).hp;
+        e.hp=std::max(1.f,effectiveStats(e,teamTech[e.team]).hp*ratio);
       }
       emitSfx(SfxType::TechComplete,e.pos,e.team,true);
     }

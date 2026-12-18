@@ -12,7 +12,7 @@ constexpr float TWO_PI = 6.2831853f;
 bool isStationaryUnit(const Entity& u) {
   if (u.order == Order::None) return true;
   if (u.order == Order::Gather && u.gather.phase == GatherPhase::Harvesting) return true;
-  if ((u.order == Order::Build || u.order == Order::Deconstruct) &&
+  if ((u.order == Order::Build || u.order == Order::Deconstruct || u.order == Order::Repair) &&
       u.move.pathIdx >= u.move.path.size()) return true;
   if (u.order == Order::Attack && u.move.pathIdx >= u.move.path.size()) return true;
   return false;
@@ -20,14 +20,14 @@ bool isStationaryUnit(const Entity& u) {
 
 bool isWorkingLocked(const Entity& u) {
   return (u.order == Order::Gather && u.gather.phase == GatherPhase::Harvesting) ||
-         ((u.order == Order::Build || u.order == Order::Deconstruct) &&
+         ((u.order == Order::Build || u.order == Order::Deconstruct || u.order == Order::Repair) &&
           u.move.pathIdx >= u.move.path.size());
 }
 
 bool isEcoTransit(const Entity& u) {
   return u.kind == Kind::Worker &&
          (u.order == Order::Gather || u.order == Order::Build ||
-          u.order == Order::Deconstruct) &&
+          u.order == Order::Deconstruct || u.order == Order::Repair) &&
          !isStationaryUnit(u);
 }
 
@@ -35,12 +35,12 @@ bool unitsCollide(const Entity& mover, const Entity& other) {
   if (mover.team != other.team) return true;
   if (mover.kind == Kind::Worker &&
       (mover.order == Order::Gather || mover.order == Order::Build ||
-       mover.order == Order::Deconstruct)) {
+       mover.order == Order::Deconstruct || mover.order == Order::Repair)) {
     return false;
   }
   if (other.kind == Kind::Worker &&
       (other.order == Order::Gather || other.order == Order::Build ||
-       other.order == Order::Deconstruct) &&
+       other.order == Order::Deconstruct || other.order == Order::Repair) &&
       !isStationaryUnit(other)) {
     return false;
   }
@@ -92,7 +92,7 @@ bool isSpotTaken(const World& w, Vec2 pos, float radius, int ignoreId, float ext
     if (o->order == Order::Move ||
         o->order == Order::AttackMove ||
         (o->order == Order::Gather && o->gather.phase == GatherPhase::GoingToNode) ||
-        ((o->order == Order::Build || o->order == Order::Deconstruct) &&
+        ((o->order == Order::Build || o->order == Order::Deconstruct || o->order == Order::Repair) &&
          o->move.pathIdx < o->move.path.size())) {
       Vec2 reserved = !o->move.path.empty() ? o->move.path.back() : o->move.dest;
       Vec2 d = pos - reserved;
@@ -680,7 +680,7 @@ bool World::followPath(Entity& e, float dt) {
 void World::pathToEntity(Entity& e, const Entity& t) {
   Vec2 goal = t.pos;
   if (e.kind == Kind::Worker &&
-      (e.order == Order::Build || e.order == Order::Deconstruct || isResourceNode(t))) {
+      (e.order == Order::Build || e.order == Order::Deconstruct || e.order == Order::Repair || isResourceNode(t))) {
     if (!findWorkSpotAround(t, e, goal)) {
       if (isBlockingStructure(t)) {
         e.move.dest = t.pos;

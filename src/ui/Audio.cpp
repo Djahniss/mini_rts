@@ -292,6 +292,15 @@ void bakeAll() {
     fadeEdges(b, 2.f, 18.f);
   }
   {
+    auto& b=slot(SfxType::UnitReadyMilitia); b=makeBuf(0.25f);addTone(b,0.f,0.16f,330.f,330.f,0.20f,1,5.f);fadeEdges(b,2.f,16.f);
+  }
+  {
+    auto& b=slot(SfxType::UpgradeStart); b=makeBuf(0.45f);addTone(b,0.f,0.22f,440.f,660.f,0.25f,0,5.f);addTone(b,0.18f,0.27f,660.f,880.f,0.22f,1,4.f);fadeEdges(b,3.f,20.f);
+  }
+  {
+    auto& b=slot(SfxType::TechComplete); b=makeBuf(0.55f);addTone(b,0.f,0.18f,523.f,523.f,0.30f,0,5.f);addTone(b,0.16f,0.20f,659.f,659.f,0.28f,1,5.f);addTone(b,0.32f,0.23f,784.f,784.f,0.26f,0,5.f);fadeEdges(b,3.f,25.f);
+  }
+  {
     auto& b = slot(SfxType::GatherTick);
     b = makeBuf(0.06f);
     addTone(b, 0.f, 0.045f, 240.f, 115.f, 0.24f, 0, 10.f);
@@ -321,6 +330,9 @@ void bakeAll() {
     addNoise(b, 0.f, 0.30f, 0.42f, 6.2f, 680.f, 0.f, 179u);
     addNoise(b, 0.f, 0.05f, 0.24f, 11.f, 2200.f, 400.f, 211u);
     fadeEdges(b, 1.5f, 25.f);
+  }
+  {
+    auto& b=slot(SfxType::TowerShot); b=makeBuf(0.18f);addTone(b,0.f,0.11f,280.f,90.f,0.32f,1,8.f);addNoise(b,0.f,0.12f,0.20f,10.f,1800.f,500.f,187u);fadeEdges(b,1.f,12.f);
   }
   {
     auto& b = slot(SfxType::UnderAttack);
@@ -543,7 +555,7 @@ void flushWorld(World& w, Vec2 cam, float zoom, bool paused) {
 
   for (const SfxEvent& ev : w.sfx) {
     if (!ev.worldSpace) {
-      pushVoice(ev.type, 1.f, 1.f, 0.f);
+      if (ev.team == 0 || ev.team == -1) pushVoice(ev.type, 1.f, 1.f, 0.f);
       continue;
     }
 
@@ -558,7 +570,10 @@ void flushWorld(World& w, Vec2 cam, float zoom, bool paused) {
       continue;
     }
     if (ev.type == SfxType::BuildComplete ||
+        ev.type == SfxType::UpgradeStart ||
+        ev.type == SfxType::TechComplete ||
         ev.type == SfxType::UnitReadyWorker ||
+        ev.type == SfxType::UnitReadyMilitia ||
         ev.type == SfxType::UnitReadyArcher ||
         ev.type == SfxType::UnitReadyScout ||
         ev.type == SfxType::UnitReadyWarrior ||

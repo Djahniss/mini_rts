@@ -113,19 +113,19 @@ constexpr float CAMERA_SPEED = 520.f;
 // ───────────────────────────── Limites & départ ─────────────────────────────
 constexpr int MAX_UNITS = 60;
 constexpr int MAX_TRAIN_QUEUE = 5;
-constexpr int START_FOOD = 300;
-constexpr int START_WOOD = 350;
-constexpr int START_GOLD = 100;
+constexpr int START_FOOD = 200;
+constexpr int START_WOOD = 225;
+constexpr int START_GOLD = 40;
 
 // ───────────────────────────── Construction & démontage ─────────────────────────────
-constexpr float DECONSTRUCT_REFUND_RATE = 0.75f;  // 75 % remboursé au démontage terminé
+constexpr float DECONSTRUCT_REFUND_RATE = 0.60f;  // 75 % remboursé au démontage terminé
 constexpr float DECONSTRUCT_TIME_MULT = 0.5f;     // démontage 2x plus rapide que la construction
 constexpr float SELF_DESTRUCT_DELAY = 4.0f;
 
 // ───────────────────────────── Récolte & ressources ─────────────────────────────
 // 5 ressources * 2.05s = 10.25s + ~1.75s aller-retour ≈ 12s -> ~25 res/min
 constexpr int CARRY_CAP = 5;
-constexpr float GATHER_UNIT_TIME = 2.05f;
+constexpr float GATHER_UNIT_TIME = 1.75f;
 constexpr int MAX_FARMERS = 2;
 constexpr int TREE_WOOD = 120;
 constexpr int MINE_GOLD = 1500;
@@ -155,34 +155,60 @@ inline Vec2 tileCenter(int x, int y) { return {(x + 0.5f) * TILE, (y + 0.5f) * T
 // ───────────────────────────── Statistiques ─────────────────────────────
 inline const Stats& stats(Kind k) {
   static const Stats T[static_cast<int>(Kind::Count)] = {
-      //  hp   spd  rng  dmg  cd    sight  splash tiles  {food, wood, gold}  time
-      {40,   90,   0,   0, 1.0f, 5.0f,   0.f,    0,    {100,   0,   0},   4.5f},  // Worker
-      {80,   80,  95,   9, 0.8f, 6.5f,   0.f,    0,    { 90,  40,   0},   6.0f},  // Archer
-      {33,  165,  24,   2, 1.2f, 7.5f,   0.f,    0,    { 45,   0,   0},   4.5f},  // Scout
-      {150, 105,  24,  14, 0.9f, 6.0f,   0.f,    0,    {100,   0,  25},   6.0f},  // Warrior
-      {900,   0, 220,  16, 1.5f, 8.0f,  36.f,    3,    {  0, 500, 200},  25.0f},  // Hall (QG)
-      {500,   0,   0,   0, 1.0f, 6.0f,   0.f,    3,    {  0, 200,   0},  12.0f},  // Barracks
-      {300,   0,   0,   0, 1.0f, 4.5f,   0.f,    2,    {  0,  75,   0},   5.0f},  // Depot
-      {250,   0,   0,   0, 1.0f, 3.0f,   0.f,    2,    {  0,  60,   0},   6.0f},  // Farm
-      {1,     0,   0,   0, 1.0f, 0.0f,   0.f,    2,    {  0,   0,   0},   0.0f},  // Mine
-      {1,     0,   0,   0, 1.0f, 0.0f,   0.f,    1,    {  0,   0,   0},   0.0f},  // Tree
+      // hp spd rng dmg cd sight splash tiles cost time armor tags multipliers
+      {40,64,0,0,1.00f,5.0f,0.f,0,{60,0,0},5.0f,0.f,uint32_t(UnitTag::Eco),{}},
+      {65,60,100,9,1.05f,6.5f,0.f,0,{40,45,0},5.5f,0.f,uint32_t(UnitTag::LightInfantry),{1.25f,1.f,1.f,1.3f,1.f,1.f}},
+      {40,115,24,4,1.25f,8.5f,0.f,0,{45,0,0},4.5f,0.f,uint32_t(UnitTag::LightCavalry),{}},
+      {150,74,24,13,0.95f,6.0f,0.f,0,{75,0,45},7.0f,2.f,uint32_t(UnitTag::HeavyInfantry),{1.f,1.25f,1.f,1.f,1.f,1.f}},
+      {85,68,24,7,1.00f,5.5f,0.f,0,{60,0,0},4.5f,0.f,uint32_t(UnitTag::HeavyInfantry),{}},
+      {90,66,26,8,1.05f,5.5f,0.f,0,{45,30,0},5.0f,0.f,uint32_t(UnitTag::HeavyInfantry),{1.f,1.f,2.5f,1.f,1.f,1.6f}},
+      {120,62,90,12,1.15f,6.5f,0.f,0,{65,0,35},6.5f,1.f,uint32_t(UnitTag::HeavyInfantry),{1.f,1.f,1.6f,1.f,1.f,1.f}},
+      {85,62,130,12,1.10f,7.5f,0.f,0,{45,40,25},6.5f,0.f,uint32_t(UnitTag::LightInfantry),{1.75f,1.f,1.f,1.4f,1.f,1.f}},
+      {190,98,26,15,1.05f,7.0f,0.f,0,{90,0,65},8.0f,1.f,uint32_t(UnitTag::HeavyCavalry),{1.f,1.5f,1.f,1.f,2.0f,1.f}},
+      {130,102,95,10,1.15f,7.5f,0.f,0,{70,0,65},7.5f,1.f,uint32_t(UnitTag::LightCavalry),{1.f,1.f,2.2f,1.f,1.6f,1.f}},
+      {145,56,85,12,1.50f,6.5f,24.f,0,{65,0,55},8.0f,2.f,uint32_t(UnitTag::HeavyInfantry)|uint32_t(UnitTag::Siege),{1.f,1.f,1.f,1.f,1.f,2.5f}},
+      {110,44,210,24,3.20f,8.0f,34.f,0,{0,120,110},12.0f,0.f,uint32_t(UnitTag::Artillery)|uint32_t(UnitTag::Siege),{1.8f,1.f,1.f,1.f,1.f,2.6f}},
+      {900,0,220,16,1.5f,8.0f,36.f,3,{0,350,175},25.0f,2.f,uint32_t(UnitTag::Building),{}},
+      {500,0,0,0,1.0f,6.0f,0.f,3,{0,150,0},12.0f,2.f,uint32_t(UnitTag::Building),{}},
+      {300,0,0,0,1.0f,4.5f,0.f,2,{0,75,0},5.0f,2.f,uint32_t(UnitTag::Building),{}},
+      {250,0,0,0,1.0f,3.0f,0.f,2,{0,60,0},6.0f,1.f,uint32_t(UnitTag::Building),{}},
+      {1,0,0,0,1.0f,0.0f,0.f,2,{0,0,0},0.0f,0.f,0,{}},
+      {1,0,0,0,1.0f,0.0f,0.f,1,{0,0,0},0.0f,0.f,0,{}},
+      {350,0,155,10,1.20f,7.5f,0.f,2,{0,100,25},15.0f,2.f,uint32_t(UnitTag::Building),{}},
+      {650,0,190,15,1.05f,8.5f,0.f,2,{0,180,95},14.0f,3.f,uint32_t(UnitTag::Building),{}},
+      {550,0,0,0,1.0f,6.0f,0.f,3,{0,175,50},14.0f,2.f,uint32_t(UnitTag::Building),{}},
+      {600,0,0,0,1.0f,6.0f,0.f,3,{0,200,75},16.0f,3.f,uint32_t(UnitTag::Building),{}},
   };
   static_assert(sizeof(T) / sizeof(T[0]) == static_cast<size_t>(Kind::Count),
                 "Balance::stats() desynchronise avec enum class Kind");
   return T[static_cast<int>(k)];
 }
 
+inline Stats effectiveStats(const Entity& e, int teamTech) {
+  Stats s = stats(e.kind);
+  if (teamTech >= 2) {
+    if (e.kind == Kind::Hall) { s.hp = 1200.f; s.armor = 3.f; s.damage = 20.f; s.sight = 9.f; }
+    if (e.kind == Kind::Farm) { s.hp = 350.f; s.armor = 2.f; }
+    if (e.kind == Kind::Depot) { s.hp = 420.f; s.armor = 3.f; s.sight = 5.5f; }
+  }
+  if (e.bld.tier >= 2) {
+    if (e.kind == Kind::Barracks) { s.hp = 750.f; s.armor = 3.f; }
+    if (e.kind == Kind::GuardTower) { s.hp = 650.f; s.armor = 3.f; s.range = 190.f; s.damage = 15.f; s.cooldown = 1.05f; s.sight = 8.5f; }
+  }
+  return s;
+}
+
 inline float unitRadius(Kind k) {
   if (k == Kind::Worker) return WORKER_RADIUS;
   if (k == Kind::Scout) return SCOUT_RADIUS;
-  if (k == Kind::Warrior) return WARRIOR_RADIUS;
+  if (k == Kind::Warrior || k == Kind::Hussar || k == Kind::Dragoon) return SCOUT_RADIUS;
   return ARCHER_RADIUS;
 }
 
 // ───────────────────────────── Prédicats d'entités ─────────────────────────────
 inline bool isStructure(const Entity& e) { return stats(e.kind).tiles > 0; }
 inline bool isBlockingStructure(const Entity& e) { return isStructure(e) && e.kind != Kind::Farm; }
-inline bool isProducer(const Entity& e) { return e.kind == Kind::Hall || e.kind == Kind::Barracks; }
+inline bool isProducer(const Entity& e) { return e.kind == Kind::Hall || e.kind == Kind::Barracks || e.kind == Kind::Stable || e.kind == Kind::Foundry; }
 inline bool isDropOff(const Entity& e) {
   return (e.kind == Kind::Hall || e.kind == Kind::Depot) &&
          e.bld.progress >= 1.f && !e.bld.deconstructing;
@@ -226,8 +252,12 @@ inline float dist(Vec2 a, Vec2 b) { return len(a - b); }
 
 // ───────────────────────────── Énumérations ─────────────────────────────
 enum class Res { Food = 0, Wood = 1, Gold = 2, Count = 3 };
-enum class Kind { Worker, Archer, Scout, Warrior, Hall, Barracks, Depot, Farm, Mine, Tree, Count };
-enum class Order { None, Move, AttackMove, Attack, Gather, Build, Deconstruct };
+enum class Kind {
+  Worker, Archer, Scout, Warrior, Militia, Pikeman, Musketeer, Skirmisher,
+  Hussar, Dragoon, Grenadier, Falconet,
+  Hall, Barracks, Depot, Farm, Mine, Tree, WatchTower, GuardTower, Stable, Foundry, Count
+};
+enum class Order { None, Move, AttackMove, Attack, Gather, Build, Deconstruct, Repair };
 enum class GatherPhase { GoingToNode, Harvesting, Returning };
 enum class ScreenState { MainMenu, Playing, Paused };
 
@@ -237,12 +267,26 @@ struct Cost {
   int gold = 0;
 };
 
+enum class UnitTag : uint32_t {
+  Eco = 1u << 0, HeavyInfantry = 1u << 1, LightInfantry = 1u << 2,
+  HeavyCavalry = 1u << 3, LightCavalry = 1u << 4, Artillery = 1u << 5,
+  Siege = 1u << 6, Building = 1u << 7
+};
+
+struct TagMultipliers {
+  float vsHeavyInf = 1.f, vsLightInf = 1.f, vsHeavyCav = 1.f;
+  float vsLightCav = 1.f, vsArtillery = 1.f, vsBuilding = 1.f;
+};
+
 struct Stats {
   float hp, speed, range, damage, cooldown, sight;  // sight en tuiles, le reste en px / s
-  float splashRadius;                               // > 0 : dégâts de zone (QG)
+  float splashRadius;                               // > 0 : dégâts de zone
   int tiles;                                        // empreinte (0 = unité)
   Cost cost;
   float time;  // entraînement (unité) ou construction pour 1 constructeur
+  float armor = 0.f;
+  uint32_t tags = 0;
+  TagMultipliers multipliers;
 };
 
 struct QueuedOrder {
@@ -291,6 +335,11 @@ struct BuildingState {
   int resAmount = 0;  // bois (Tree) ou or (Mine)
 
   // Démantèlement (ouvriers, 75 %) et autodestruction (Ctrl+D, 0 %)
+  bool built = true;
+  float timeSinceDamaged = 999.f;
+  bool repairing = false;
+  float repairTimer = 0.f;
+  float repairCostFrac[3] = {0.f, 0.f, 0.f};
   bool deconstructing = false;
   float deconstructProgress = 0.f;  // 0 = intact, 1 = démonté
   int deconstructors = 0;
@@ -302,6 +351,8 @@ struct BuildingState {
   int tier = 1;
   bool upgrading = false;
   float upgradeTimer = 0.f;
+  float upgradeDuration = 0.f;
+  Cost upgradeCost;
 };
 
 struct RallyState {
@@ -406,14 +457,25 @@ constexpr int AI_TEAM = 1;
 constexpr int PLAYER_TEAM = 0;
 
 bool isCombatUnit(const Entity& e) {
-  return e.kind == Kind::Archer || e.kind == Kind::Warrior;
+  if(e.kind==Kind::Scout||e.kind==Kind::Worker||isStructure(e))return false;
+  return stats(e.kind).damage>0.f;
 }
 
 float unitPower(const Entity& e) {
-  if (e.kind == Kind::Warrior) return 1.45f * (0.45f + 0.55f * (e.hp / stats(Kind::Warrior).hp));
-  if (e.kind == Kind::Archer)  return 1.20f * (0.45f + 0.55f * (e.hp / stats(Kind::Archer).hp));
-  if (e.kind == Kind::Scout)   return 0.20f;
-  return 0.f;
+  if(isStructure(e)||stats(e.kind).damage<=0.f)return 0.f;
+  float maxHp=stats(e.kind).hp;
+  float ratio=maxHp>0.f?e.hp/maxHp:0.f;
+  ratio=std::clamp(ratio,0.f,1.f);
+  float hpPart=0.45f+0.55f*ratio;
+  if(e.kind==Kind::Falconet)return 1.80f*hpPart;
+  if(e.kind==Kind::Grenadier)return 1.35f*hpPart;
+  if(e.kind==Kind::Hussar||e.kind==Kind::Dragoon)return 1.30f*hpPart;
+  if(e.kind==Kind::Warrior||e.kind==Kind::Musketeer)return 1.45f*hpPart;
+  if(e.kind==Kind::Skirmisher)return 1.25f*hpPart;
+  if(e.kind==Kind::Pikeman||e.kind==Kind::Militia)return 1.05f*hpPart;
+  if(e.kind==Kind::Archer)return 1.20f*hpPart;
+  if(e.kind==Kind::Scout)return 0.20f;
+  return 0.9f*hpPart;
 }
 
 Vec2 normalizeOr(Vec2 v, Vec2 fallback) {
@@ -461,7 +523,7 @@ void issueAttackMoveSmart(World& w, Entity& e, Vec2 dst) {
 // Vérifie si une position est visible par une unité ou un bâtiment IA (sans maphack).
 bool isVisibleToAI(const World& w, const std::vector<const Entity*>& aiEntities, Vec2 pos) {
   for (const Entity* f : aiEntities) {
-    float r = stats(f->kind).sight * TILE;
+    float r = effectiveStats(*f, w.teamTech[f->team >= 0 && f->team < 2 ? f->team : 0]).sight * TILE;
     if (dist(f->pos, pos) <= r) return true;
   }
   if (w.ai.alertTimer > 0.f && dist(pos, w.ai.lastAlertPos) <= TILE * 5.0f) return true;
@@ -772,9 +834,14 @@ void updateRallyPoints(World& w, const IntelSnapshot& intel) {
   for (const Entity* cb : intel.myBarracks) {
     if (cb->bld.progress < 1.f) continue;
     if (Entity* b = w.get(cb->id)) {
-      if (!b->rally.active || dist(b->rally.pos, rally) > TILE * 1.2f) {
-        w.setRallyPoint(*b, rally, nullptr);
-      }
+      if (!b->rally.active || dist(b->rally.pos, rally) > TILE * 1.2f) w.setRallyPoint(*b, rally, nullptr);
+    }
+  }
+  for(int id:w.buildingIds){
+    Entity* b=w.get(id);
+    if(!b||!b->alive||b->team!=AI_TEAM||b->bld.progress<1.f)continue;
+    if(b->kind==Kind::Stable||b->kind==Kind::Foundry){
+      if(!b->rally.active||dist(b->rally.pos,rally)>TILE*1.2f)w.setRallyPoint(*b,rally,nullptr);
     }
   }
 }
@@ -792,7 +859,7 @@ void runMacro(World& w, const IntelSnapshot& intel) {
   const int halls = static_cast<int>(intel.myHalls.size());
   const int barracks = static_cast<int>(intel.myBarracks.size());
   const int farms = static_cast<int>(intel.myFarms.size());
-  const int depots = static_cast<int>(intel.myDepots.size());
+  int depots = static_cast<int>(intel.myDepots.size());
   const int unfinishedFarms = [&]() {
     int c = 0;
     for (const Entity* f : intel.myFarms) if (f->bld.progress < 1.f) c++;
@@ -820,8 +887,14 @@ void runMacro(World& w, const IntelSnapshot& intel) {
   for (const Entity* bb : intel.myBarracks) {
     for (Kind k : bb->bld.queue) {
       if (k == Kind::Archer) queuedArchers++;
-      else if (k == Kind::Warrior) queuedWarriors++;
+      else if (k == Kind::Warrior || k == Kind::Militia || k == Kind::Pikeman ||
+               k == Kind::Musketeer || k == Kind::Skirmisher) queuedWarriors++;
     }
+  }
+  for(int id:w.buildingIds){
+    Entity* pb=w.get(id);
+    if(!pb||!pb->alive||pb->team!=AI_TEAM)continue;
+    for(Kind k:pb->bld.queue){if(k==Kind::Hussar||k==Kind::Dragoon||k==Kind::Grenadier||k==Kind::Falconet)queuedWarriors++;}
   }
 
   const bool underAttack = !intel.homeThreats.empty() || w.ai.alertTimer > 0.f;
@@ -858,6 +931,13 @@ void runMacro(World& w, const IntelSnapshot& intel) {
       assignBuildersSafe(w, intel, b, 2);
     }
 
+    if(w.teamTech[AI_TEAM]>=2){
+      bool hasStable=false,hasFoundry=false;
+      for(int id:w.buildingIds){Entity* eb=w.get(id);if(eb&&eb->alive&&eb->team==AI_TEAM){hasStable|=eb->kind==Kind::Stable;hasFoundry|=eb->kind==Kind::Foundry;}}
+      if(!hasStable&&w.canAfford(AI_TEAM,stats(Kind::Stable).cost)){Entity* s=placeNearDir(w,Kind::Stable,hall->bld.tx,hall->bld.ty,toEnemy,4,8,true);assignBuildersSafe(w,intel,s,2);}
+      if(!hasFoundry&&w.canAfford(AI_TEAM,stats(Kind::Foundry).cost)){Entity* f=placeNearDir(w,Kind::Foundry,hall->bld.tx,hall->bld.ty,toEnemy,4,9,true);assignBuildersSafe(w,intel,f,2);}
+    }
+
     // Priorité #2 : Fermes dimensionnées sur le NOMBRE RÉEL d'ouvriers (zéro gaspillage de bois!)
     int currentWantFarmers = std::clamp((workers + 1) / 2, 2, 10);
     int desiredFarms = std::min(6, std::max(1, (currentWantFarmers + MAX_FARMERS - 1) / MAX_FARMERS));
@@ -877,17 +957,29 @@ void runMacro(World& w, const IntelSnapshot& intel) {
     if (!underAttack && workers >= 7 && barracks >= 1 && farms >= 1 &&
         depots < 2 && w.wood(AI_TEAM) >= 115 && w.canAfford(AI_TEAM, stats(Kind::Depot).cost)) {
       int targetMine = w.nearestMine(hall->pos);
+      bool depotPlaced = false;
       if (targetMine >= 0) {
         const Entity* mine = w.get(targetMine);
         Entity* drop = w.nearestDropOff(AI_TEAM, mine->pos);
-        if (drop && dist(mine->pos, drop->pos) > TILE * 4.5f &&
+        bool depotNearby = false;
+        for (const Entity* depot : intel.myDepots) {
+          if (depot->alive && dist(mine->pos, depot->pos) <= TILE * 4.5f) {
+            depotNearby = true;
+            break;
+          }
+        }
+        if (!depotNearby && drop && dist(mine->pos, drop->pos) > TILE * 4.5f &&
             !isEnemyNearPoint(intel, mine->pos, TILE * 8.f)) {
           Entity* d = placeNearDir(w, Kind::Depot, mine->bld.tx, mine->bld.ty,
                                    hall->pos - mine->pos, 2, 4, false);
           assignBuildersSafe(w, intel, d, 1);
+          if (d) {
+            depots++;
+            depotPlaced = true;
+          }
         }
       }
-      if (depots == 1 && workers >= 10 && w.wood(AI_TEAM) >= 135) {
+      if (!depotPlaced && depots == 1 && workers >= 10 && w.wood(AI_TEAM) >= 135) {
         int treeId = w.nearestReachableTree(hall->pos, hall->pos);
         if (treeId >= 0) {
           const Entity* tree = w.get(treeId);
@@ -897,6 +989,7 @@ void runMacro(World& w, const IntelSnapshot& intel) {
             Entity* d = placeNearDir(w, Kind::Depot, tree->bld.tx, tree->bld.ty,
                                      hall->pos - tree->pos, 2, 4, false);
             assignBuildersSafe(w, intel, d, 1);
+            if (d) depots++;
           }
         }
       }
@@ -1016,7 +1109,7 @@ void runMacro(World& w, const IntelSnapshot& intel) {
   int totalW = warriors + queuedWarriors;
   int totalA = archers + queuedArchers;
   int totalCombat = totalW + totalA;
-  int maxWorkers = (halls >= 2) ? 16 : 10;
+  int maxWorkers = (halls >= 2) ? 16 : 12;
 
   bool pauseWorkersForDefense = severeThreat && totalWorkers >= 5 && totalCombat < 5;
 
@@ -1060,6 +1153,12 @@ void runMacro(World& w, const IntelSnapshot& intel) {
     }
   }
 
+  // Tech 2 savings and research
+  if(w.teamTech[AI_TEAM]<2 && !w.teamTechResearching[AI_TEAM] && barracks>=1 &&
+     workers>=7 && totalCombat>=3 && w.canAfford(AI_TEAM,Cost{200,0,150}) && !underAttack){
+    w.startTech2(AI_TEAM);
+  }
+
   // 6) Entraînement adaptatif Guerriers / Archers (contre-composition, sans snipe à 90N!)
   float targetWarriorRatio = 0.55f;
   if (w.ai.seenEnemyArchers > w.ai.seenEnemyWarriors + 1) {
@@ -1082,25 +1181,31 @@ void runMacro(World& w, const IntelSnapshot& intel) {
                          (static_cast<float>(totalW) < static_cast<float>(totalCombat + 1) * targetWarriorRatio);
 
     if (preferWarrior) {
-      if (w.canAfford(AI_TEAM, stats(Kind::Warrior).cost) && w.train(*b, Kind::Warrior)) {
-        totalW++;
-        totalCombat++;
-      } else if (w.gold(AI_TEAM) >= stats(Kind::Warrior).cost.gold && w.food(AI_TEAM) < 100) {
-        // Attendre 100N pour le guerrier au lieu de gaspiller la nourriture à 90N sur un archer!
-        continue;
+      Kind pick = w.teamTech[AI_TEAM]>=2 ? Kind::Warrior : Kind::Militia;
+      if (w.canAfford(AI_TEAM, stats(pick).cost) && w.train(*b, pick)) {
+        totalW++; totalCombat++;
       } else if (w.canAfford(AI_TEAM, stats(Kind::Archer).cost) && w.train(*b, Kind::Archer)) {
-        totalA++;
-        totalCombat++;
+        totalA++; totalCombat++;
       }
     } else {
       if (w.canAfford(AI_TEAM, stats(Kind::Archer).cost) && w.train(*b, Kind::Archer)) {
-        totalA++;
-        totalCombat++;
-      } else if (w.wood(AI_TEAM) >= stats(Kind::Archer).cost.wood && w.food(AI_TEAM) < 90) {
-        continue;
-      } else if (w.canAfford(AI_TEAM, stats(Kind::Warrior).cost) && w.train(*b, Kind::Warrior)) {
-        totalW++;
-        totalCombat++;
+        totalA++; totalCombat++;
+      } else {
+        Kind pick = w.teamTech[AI_TEAM]>=2 ? Kind::Warrior : Kind::Militia;
+        if (w.canAfford(AI_TEAM, stats(pick).cost) && w.train(*b, pick)) {totalW++;totalCombat++;}
+      }
+    }
+  }
+
+  if(w.teamTech[AI_TEAM]>=2){
+    for(int id:w.buildingIds){
+      Entity* pb=w.get(id);if(!pb||!pb->alive||pb->team!=AI_TEAM||pb->bld.progress<1.f||pb->bld.queue.size()>=2)continue;
+      if(pb->kind==Kind::Stable){
+        Kind k=(totalCombat%2==0)?Kind::Hussar:Kind::Dragoon;
+        w.train(*pb,k);
+      }else if(pb->kind==Kind::Foundry){
+        Kind k=(totalCombat%3==0)?Kind::Falconet:Kind::Grenadier;
+        w.train(*pb,k);
       }
     }
   }
@@ -1170,6 +1275,20 @@ void microScouts(World& w, const IntelSnapshot& intel) {
     if (!u) continue;
 
     // Fuir toute unité de combat ou le canon du QG ennemi
+    if (!w.ai.scoutWaypoints.empty()) {
+      Vec2 wp = w.ai.scoutWaypoints[w.ai.scoutIdx % w.ai.scoutWaypoints.size()];
+      bool waypointThreatened = false;
+      for (const Entity* eb : intel.visEnemyBlds) {
+        if (eb->kind == Kind::Hall && dist(wp, eb->pos) < TILE * 10.2f) {
+          waypointThreatened = true;
+          break;
+        }
+      }
+      if (waypointThreatened) {
+        w.ai.scoutIdx = (w.ai.scoutIdx + 1) % w.ai.scoutWaypoints.size();
+      }
+    }
+
     Vec2 threatVec{0.f, 0.f};
     bool danger = false;
     for (const Entity* ec : intel.visEnemyCombat) {
@@ -1239,6 +1358,14 @@ const Entity* chooseBestTarget(const World& w, const Entity& attacker,
     float score = 0.f;
     if (t->kind == Kind::Warrior) score += (attacker.kind == Kind::Archer) ? 38.f : 34.f;
     else if (t->kind == Kind::Archer) score += (attacker.kind == Kind::Warrior) ? 48.f : 42.f;
+    else if (t->kind == Kind::Falconet) score += 58.f;
+    else if (t->kind == Kind::Grenadier) score += 46.f;
+    else if (t->kind == Kind::Musketeer) score += 44.f;
+    else if (t->kind == Kind::Skirmisher) score += 40.f;
+    else if (t->kind == Kind::Hussar) score += 50.f;
+    else if (t->kind == Kind::Dragoon) score += 46.f;
+    else if (t->kind == Kind::Pikeman) score += 36.f;
+    else if (t->kind == Kind::Militia) score += 32.f;
     else if (t->kind == Kind::Worker) score += defending ? 14.f : 26.f;
     else if (t->kind == Kind::Scout) score += 12.f;
 
@@ -1346,7 +1473,8 @@ void microArmy(World& w, const IntelSnapshot& intel, float dt) {
 
   std::vector<const Entity*> friendlyArchers;
   for (const Entity* u : intel.myCombat) {
-    if (u->kind == Kind::Archer) friendlyArchers.push_back(u);
+    if (u->kind == Kind::Archer || u->kind == Kind::Musketeer || u->kind == Kind::Skirmisher ||
+        u->kind == Kind::Dragoon || u->kind == Kind::Falconet) friendlyArchers.push_back(u);
   }
 
   std::unordered_map<int, float> incomingDmg;
@@ -1361,11 +1489,12 @@ void microArmy(World& w, const IntelSnapshot& intel, float dt) {
     const Stats& s = stats(u->kind);
 
     // 1) Micro de kiting pour les Archers (reculer pendant le rechargement si un guerrier approche!)
-    if (u->kind == Kind::Archer) {
+    if (u->kind == Kind::Archer || u->kind == Kind::Musketeer || u->kind == Kind::Skirmisher ||
+        u->kind == Kind::Dragoon || u->kind == Kind::Falconet) {
       const Entity* closestMelee = nullptr;
       float bestMeleeD = 66.f;
       for (const Entity* ec : intel.visEnemyCombat) {
-        if (ec->kind != Kind::Warrior && ec->kind != Kind::Scout) continue;
+        if (ec->kind!=Kind::Warrior&&ec->kind!=Kind::Militia&&ec->kind!=Kind::Pikeman&&ec->kind!=Kind::Hussar&&ec->kind!=Kind::Grenadier&&ec->kind!=Kind::Scout) continue;
         float d = dist(u->pos, ec->pos);
         if (d < bestMeleeD) { bestMeleeD = d; closestMelee = ec; }
       }
@@ -1488,7 +1617,7 @@ constexpr float TWO_PI = 6.2831853f;
 bool isStationaryUnit(const Entity& u) {
   if (u.order == Order::None) return true;
   if (u.order == Order::Gather && u.gather.phase == GatherPhase::Harvesting) return true;
-  if ((u.order == Order::Build || u.order == Order::Deconstruct) &&
+  if ((u.order == Order::Build || u.order == Order::Deconstruct || u.order == Order::Repair) &&
       u.move.pathIdx >= u.move.path.size()) return true;
   if (u.order == Order::Attack && u.move.pathIdx >= u.move.path.size()) return true;
   return false;
@@ -1496,14 +1625,14 @@ bool isStationaryUnit(const Entity& u) {
 
 bool isWorkingLocked(const Entity& u) {
   return (u.order == Order::Gather && u.gather.phase == GatherPhase::Harvesting) ||
-         ((u.order == Order::Build || u.order == Order::Deconstruct) &&
+         ((u.order == Order::Build || u.order == Order::Deconstruct || u.order == Order::Repair) &&
           u.move.pathIdx >= u.move.path.size());
 }
 
 bool isEcoTransit(const Entity& u) {
   return u.kind == Kind::Worker &&
          (u.order == Order::Gather || u.order == Order::Build ||
-          u.order == Order::Deconstruct) &&
+          u.order == Order::Deconstruct || u.order == Order::Repair) &&
          !isStationaryUnit(u);
 }
 
@@ -1511,12 +1640,12 @@ bool unitsCollide(const Entity& mover, const Entity& other) {
   if (mover.team != other.team) return true;
   if (mover.kind == Kind::Worker &&
       (mover.order == Order::Gather || mover.order == Order::Build ||
-       mover.order == Order::Deconstruct)) {
+       mover.order == Order::Deconstruct || mover.order == Order::Repair)) {
     return false;
   }
   if (other.kind == Kind::Worker &&
       (other.order == Order::Gather || other.order == Order::Build ||
-       other.order == Order::Deconstruct) &&
+       other.order == Order::Deconstruct || other.order == Order::Repair) &&
       !isStationaryUnit(other)) {
     return false;
   }
@@ -1568,7 +1697,7 @@ bool isSpotTaken(const World& w, Vec2 pos, float radius, int ignoreId, float ext
     if (o->order == Order::Move ||
         o->order == Order::AttackMove ||
         (o->order == Order::Gather && o->gather.phase == GatherPhase::GoingToNode) ||
-        ((o->order == Order::Build || o->order == Order::Deconstruct) &&
+        ((o->order == Order::Build || o->order == Order::Deconstruct || o->order == Order::Repair) &&
          o->move.pathIdx < o->move.path.size())) {
       Vec2 reserved = !o->move.path.empty() ? o->move.path.back() : o->move.dest;
       Vec2 d = pos - reserved;
@@ -2156,7 +2285,7 @@ bool World::followPath(Entity& e, float dt) {
 void World::pathToEntity(Entity& e, const Entity& t) {
   Vec2 goal = t.pos;
   if (e.kind == Kind::Worker &&
-      (e.order == Order::Build || e.order == Order::Deconstruct || isResourceNode(t))) {
+      (e.order == Order::Build || e.order == Order::Deconstruct || e.order == Order::Repair || isResourceNode(t))) {
     if (!findWorkSpotAround(t, e, goal)) {
       if (isBlockingStructure(t)) {
         e.move.dest = t.pos;
@@ -2188,6 +2317,7 @@ void World::moveToward(Entity& e, const Entity& t, float dt) {
   } else if (e.move.repath <= 0.f && !isStructure(t)) {
     e.move.repath = 0.45f;
     pathToEntity(e, t);
+    
   } else if (e.move.stuckTimer > 0.6f) {
     e.move.stuckTimer = 0.f;
     e.move.repath = 0.45f;
@@ -2233,6 +2363,23 @@ float World::reachDist(const Entity& u, const Entity& t) const {
 using namespace Balance;
 
 namespace {
+
+float tagMultiplier(const Stats& attacker, uint32_t targetTags) {
+  if (targetTags & uint32_t(UnitTag::HeavyInfantry)) return attacker.multipliers.vsHeavyInf;
+  if (targetTags & uint32_t(UnitTag::LightInfantry)) return attacker.multipliers.vsLightInf;
+  if (targetTags & uint32_t(UnitTag::HeavyCavalry)) return attacker.multipliers.vsHeavyCav;
+  if (targetTags & uint32_t(UnitTag::LightCavalry)) return attacker.multipliers.vsLightCav;
+  if (targetTags & uint32_t(UnitTag::Artillery)) return attacker.multipliers.vsArtillery;
+  if (targetTags & uint32_t(UnitTag::Building)) return attacker.multipliers.vsBuilding;
+  return 1.f;
+}
+
+float effectiveDamage(const Entity& attacker, const Entity& target, int attackerTech, int targetTech) {
+  const Stats as = effectiveStats(attacker, attackerTech);
+  const Stats ts = effectiveStats(target, targetTech);
+  float base = as.damage * tagMultiplier(as, ts.tags);
+  return std::max(1.f, base - ts.armor);
+}
 
 void pathAttackMove(World& w, Entity& e) {
   bool reached = false;
@@ -2344,6 +2491,10 @@ int World::findEnemyInRange(const Entity& attacker, float range) const {
 }
 
 void World::hurt(Entity& t, float dmg) {
+  if (isStructure(t)) {
+    t.bld.timeSinceDamaged = 0.f;
+    t.bld.repairing = false;
+  }
   t.hp -= dmg;
   if (dmg > 0.f) {
     if (t.team == 0) emitSfx(SfxType::UnderAttack, t.pos, 0, true);
@@ -2356,7 +2507,7 @@ void World::hurt(Entity& t, float dmg) {
 }
 
 void World::updateIdleCombat(Entity& e, float dt) {
-  if (e.kind != Kind::Archer && e.kind != Kind::Warrior) return;
+  if (stats(e.kind).damage <= 0.f) return;
   e.combat.scanTimer -= dt;
   if (e.combat.scanTimer <= 0.f) {
     e.combat.scanTimer = 0.3f;
@@ -2468,12 +2619,30 @@ void World::updateAttack(Entity& e, float dt) {
     e.move.stuckTimer = 0.f;
     if (e.combat.cooldown <= 0.f) {
       e.combat.cooldown = s.cooldown;
-      hurt(*t, s.damage);
+      hurt(*t, effectiveDamage(e, *t, teamTech[e.team >= 0 && e.team < 2 ? e.team : 0], teamTech[t->team >= 0 && t->team < 2 ? t->team : 0]));
+      if (s.splashRadius > 0.f) {
+        for (int id : unitIds) {
+          Entity* other=get(id);
+          if(!other||other->id==t->id||!other->alive||other->team<0||other->team==e.team)continue;
+          if(dist(other->pos,t->pos)<=s.splashRadius) hurt(*other,effectiveDamage(e,*other,teamTech[e.team],teamTech[other->team])*0.5f);
+        }
+        for (int id : buildingIds) {
+          Entity* other=get(id);
+          if(!other||!other->alive||other->team<0||other->team==e.team)continue;
+          if(reachDist(*t,*other)<=s.splashRadius) hurt(*other,effectiveDamage(e,*other,teamTech[e.team],teamTech[other->team])*0.5f);
+        }
+      }
       if (e.kind == Kind::Scout) {
         addProjectile(e.pos, t->pos, 0.f, 215, 225, 240);
-      } else if (e.kind == Kind::Warrior) {
+      } else if (e.kind == Kind::Warrior || e.kind == Kind::Militia || e.kind == Kind::Pikeman || e.kind == Kind::Hussar) {
         addProjectile(e.pos, t->pos, 0.f, 255, 195, 115);
         emitSfx(SfxType::MeleeHit, e.pos, e.team, true);
+      } else if (e.kind == Kind::Grenadier || e.kind == Kind::Falconet) {
+        addProjectile(e.pos, t->pos, s.splashRadius, 255, e.kind == Kind::Falconet ? 185 : 150, 70);
+        emitSfx(e.kind == Kind::Falconet ? SfxType::HallCannon : SfxType::MeleeHit, e.pos, e.team, true);
+      } else if (e.kind == Kind::Musketeer || e.kind == Kind::Skirmisher || e.kind == Kind::Dragoon) {
+        addProjectile(e.pos, t->pos, 0.f, 240, 230, 175);
+        emitSfx(SfxType::ArrowShot, e.pos, e.team, true);
       } else {
         addProjectile(e.pos, t->pos, 0.f, 240, 230, 175);
         emitSfx(SfxType::ArrowShot, e.pos, e.team, true);
@@ -2485,7 +2654,7 @@ void World::updateAttack(Entity& e, float dt) {
 }
 
 void World::updateStructureDefense(Entity& e, float dt) {
-  const Stats& s = stats(e.kind);
+  const Stats s = effectiveStats(e, teamTech[e.team >= 0 && e.team < 2 ? e.team : 0]);
   if (s.damage <= 0.f) return;
 
   e.combat.cooldown = std::max(0.f, e.combat.cooldown - dt);
@@ -2499,7 +2668,7 @@ void World::updateStructureDefense(Entity& e, float dt) {
 
   e.combat.cooldown = s.cooldown;
   Vec2 impact = t->pos;
-  hurt(*t, s.damage);
+  hurt(*t, effectiveDamage(e, *t, teamTech[e.team >= 0 && e.team < 2 ? e.team : 0], teamTech[t->team >= 0 && t->team < 2 ? t->team : 0]));
 
   if (s.splashRadius > 0.f) {
     for (int id : unitIds) {
@@ -2507,12 +2676,12 @@ void World::updateStructureDefense(Entity& e, float dt) {
       Entity* other = get(id);
       if (!other || !other->alive || other->team < 0 || other->team == e.team) continue;
       if (dist(other->pos, impact) <= s.splashRadius) {
-        hurt(*other, s.damage * 0.5f);
+        hurt(*other, effectiveDamage(e, *other, teamTech[e.team >= 0 && e.team < 2 ? e.team : 0], teamTech[other->team >= 0 && other->team < 2 ? other->team : 0]) * 0.5f);
       }
     }
   }
   addProjectile(e.pos, impact, s.splashRadius, 255, 185, 60);
-  emitSfx(SfxType::HallCannon, e.pos, e.team, true);
+  emitSfx(e.kind == Kind::Hall ? SfxType::HallCannon : SfxType::TowerShot, e.pos, e.team, true);
 }
 
 ==================== C:\Users\Djahnis\Downloads\mini_rts\src\sim\Economy.cpp ====================
@@ -2712,6 +2881,7 @@ bool World::startDeconstruct(Entity& b) {
   if (!b.alive || !isOwnedStructure(b) || b.bld.progress < 1.f || b.bld.deconstructing) {
     return false;
   }
+  if (b.bld.upgrading) cancelBuildingUpgrade(b);
   b.bld.deconstructing = true;
   b.bld.selfDestructing = false;
   b.bld.selfDestructTimer = 0.f;
@@ -3331,12 +3501,124 @@ void World::updateDeconstruct(Entity& e, float dt) {
   }
 }
 
+bool World::startTech2(int team) {
+  if (teamTech[team] >= 2 || teamTechResearching[team]) return false;
+  bool hall=false, barracks=false;
+  for (int id : buildingIds) {
+    Entity* h=get(id);
+    if(h&&h->alive&&h->team==team&&h->kind==Kind::Hall&&h->bld.progress>=1.f&&!h->bld.deconstructing&&!h->bld.selfDestructing){hall=true;break;}
+  }
+  if(!hall)return false;
+  for (int id : buildingIds) {
+    Entity* b = get(id);
+    if (b && b->alive && b->team == team && b->kind == Kind::Barracks && b->bld.progress >= 1.f && !b->bld.deconstructing && !b->bld.selfDestructing) { barracks = true; break; }
+  }
+  if (!barracks) return false;
+  Cost c{200,0,150};
+  if (!canAfford(team,c)) return false;
+  spend(team,c); teamTechResearching[team]=true; teamTechProgress[team]=0.f; teamTechTimer[team]=30.f;
+  emitSfx(SfxType::UpgradeStart, {0.f,0.f}, team, false); return true;
+}
+
+bool World::cancelTech2(int team) {
+  if (!teamTechResearching[team]) return false;
+  teamTechResearching[team]=false; teamTechProgress[team]=0.f; teamTechTimer[team]=0.f;
+  addRes(team,Res::Food,200); addRes(team,Res::Gold,150); return true;
+}
+
+bool World::startBarracksUpgrade(Entity& b) {
+  if (!b.alive || b.team<0 || b.team>1 || teamTech[b.team] < 2 || b.kind != Kind::Barracks || b.bld.progress<1.f || b.bld.deconstructing || b.bld.selfDestructing || b.bld.tier >= 2 || b.bld.upgrading) return false;
+  Cost c{0,100,80}; if (!canAfford(b.team,c)) return false;
+  spend(b.team,c); b.bld.upgrading=true; b.bld.upgradeTimer=15.f; b.bld.upgradeDuration=15.f; b.bld.upgradeCost=c;
+  for(Kind k:b.bld.queue){const Cost& uc=stats(k).cost;addRes(b.team,Res::Food,uc.food);addRes(b.team,Res::Wood,uc.wood);addRes(b.team,Res::Gold,uc.gold);}
+  b.bld.queue.clear(); b.bld.trainTimer=0.f; emitSfx(SfxType::UpgradeStart,b.pos,b.team,true); return true;
+}
+
+bool World::startTowerUpgrade(Entity& b) {
+  if (!b.alive || b.team<0 || b.team>1 || teamTech[b.team] < 2 || b.kind != Kind::WatchTower || b.bld.progress<1.f || b.bld.deconstructing || b.bld.selfDestructing || b.bld.upgrading) return false;
+  Cost c{0,80,70}; if (!canAfford(b.team,c)) return false;
+  spend(b.team,c); b.bld.upgrading=true; b.bld.upgradeTimer=14.f; b.bld.upgradeDuration=14.f; b.bld.upgradeCost=c;
+  emitSfx(SfxType::UpgradeStart,b.pos,b.team,true); return true;
+}
+
+bool World::cancelBuildingUpgrade(Entity& b) {
+  if (!b.bld.upgrading) return false;
+  addRes(b.team,Res::Wood,b.bld.upgradeCost.wood); addRes(b.team,Res::Gold,b.bld.upgradeCost.gold);
+  b.bld.upgrading=false; b.bld.upgradeTimer=0.f; b.bld.upgradeDuration=0.f; b.bld.upgradeCost={}; return true;
+}
+
+bool World::orderRepair(Entity& e, int buildingId) {
+  if (e.kind != Kind::Worker) return false;
+  Entity* b=get(buildingId); if (!b || !b->alive || b->team!=e.team || !isStructure(*b) || b->bld.progress<1.f) return false;
+  if (b->hp >= effectiveStats(*b, teamTech[b->team]).hp) return false;
+  if (b->bld.timeSinceDamaged<8.f) { emitSfx(SfxType::Error,b->pos,e.team,true); return false; }
+  if (e.hp<=0.f) return false;
+  releaseFarmSlot(e); e.move.attackMove=false; e.move.queue.clear(); e.order=Order::Repair; e.target=buildingId;
+  e.move.path.clear(); e.move.pathIdx=0; pathToEntity(e,*b);
+  return true;
+}
+
+void World::updateRepair(Entity& e,float dt) {
+  Entity* b=get(e.target); if (!b || !b->alive || b->team!=e.team || b->bld.progress<1.f) { e.order=Order::None;e.target=-1;return; }
+  float maxHp=effectiveStats(*b,teamTech[b->team]).hp;
+  if (b->hp>=maxHp || b->bld.timeSinceDamaged<8.f) { e.order=Order::None;e.target=-1;e.move.path.clear();e.move.pathIdx=0;b->bld.repairing=false;return; }
+
+  if (reachDist(e,*b)>TILE*1.2f) {
+    if (e.move.path.empty() || e.move.pathIdx>=e.move.path.size()) pathToEntity(e,*b);
+    followPath(e,dt);
+    return;
+  }
+
+  e.move.path.clear();
+  e.move.pathIdx=0;
+  e.move.dest=e.pos;
+  b->bld.repairing=true;
+
+  int activeWorkers=0;
+  int ownerId=-1;
+  for(int uid:unitIds){
+    Entity* u=get(uid);
+    if(!u||!u->alive||u->order!=Order::Repair||u->target!=b->id)continue;
+    if(reachDist(*u,*b)<=TILE*1.2f){activeWorkers++;if(ownerId<0||u->id<ownerId)ownerId=u->id;}
+  }
+  if(activeWorkers<=0){e.order=Order::None;e.target=-1;b->bld.repairing=false;return;}
+
+  e.actionAnim=std::fmod(e.actionAnim+dt*8.f,6.2831853f);
+  if(e.id!=ownerId)return;
+
+  float rate=25.f;
+  if(activeWorkers>=2)rate+=15.f;
+  if(activeWorkers>=3)rate+=10.f*float(activeWorkers-2);
+  float amount=std::min(maxHp-b->hp,rate*dt);
+
+  Cost invested=stats(b->kind).cost;
+  if(b->bld.tier>=2 && b->kind==Kind::Barracks){invested.wood+=100;invested.gold+=80;}
+  if(b->kind==Kind::GuardTower){invested=stats(Kind::GuardTower).cost;}
+
+  int deduct[3]={0,0,0};
+  float nextFrac[3];
+  for(int r=0;r<3;r++){
+    int total=(r==0?invested.food:r==1?invested.wood:invested.gold);
+    nextFrac[r]=b->bld.repairCostFrac[r]+0.60f*float(total)*(amount/maxHp);
+    deduct[r]=static_cast<int>(std::floor(nextFrac[r]));
+  }
+  if(res[e.team][0]<deduct[0]||res[e.team][1]<deduct[1]||res[e.team][2]<deduct[2]){
+    e.order=Order::None;e.target=-1;e.move.path.clear();e.move.pathIdx=0;b->bld.repairing=false;return;
+  }
+  for(int r=0;r<3;r++) b->bld.repairCostFrac[r]=nextFrac[r]-static_cast<float>(deduct[r]);
+  res[e.team][0]-=deduct[0];res[e.team][1]-=deduct[1];res[e.team][2]-=deduct[2];
+  b->hp=std::min(maxHp,b->hp+amount);
+}
+
 bool World::train(Entity& b, Kind k) {
-  if (!b.alive || b.bld.progress < 1.f || b.bld.deconstructing || b.bld.selfDestructing) {
+  if (!b.alive || b.bld.progress < 1.f || b.bld.deconstructing || b.bld.selfDestructing || b.bld.upgrading) {
     return false;
   }
   bool allowed = (b.kind == Kind::Hall && (k == Kind::Worker || k == Kind::Scout)) ||
-                 (b.kind == Kind::Barracks && (k == Kind::Archer || k == Kind::Warrior));
+                 (b.kind == Kind::Barracks && (k == Kind::Militia || k == Kind::Pikeman || k == Kind::Archer ||
+                   (teamTech[b.team] >= 2 && (k == Kind::Warrior || k == Kind::Musketeer || k == Kind::Skirmisher)))) ||
+                 (b.kind == Kind::Stable && teamTech[b.team] >= 2 && (k == Kind::Hussar || k == Kind::Dragoon)) ||
+                 (b.kind == Kind::Foundry && teamTech[b.team] >= 2 && (k == Kind::Grenadier || k == Kind::Falconet));
   if (!allowed) return false;
 
   const Stats& s = stats(k);
@@ -3434,9 +3716,13 @@ bool World::updateStructureEconomy(Entity& e, float dt) {
       float delta = (dt / dismantleTime) * static_cast<float>(e.bld.deconstructors);
       e.bld.deconstructProgress = std::min(1.f, e.bld.deconstructProgress + delta);
       if (e.bld.deconstructProgress >= 1.f) {
-        addRes(e.team, Res::Food, static_cast<int>(s.cost.food * DECONSTRUCT_REFUND_RATE));
-        addRes(e.team, Res::Wood, static_cast<int>(s.cost.wood * DECONSTRUCT_REFUND_RATE));
-        addRes(e.team, Res::Gold, static_cast<int>(s.cost.gold * DECONSTRUCT_REFUND_RATE));
+        float hpRatio = std::clamp(e.hp / std::max(1.f, effectiveStats(e, teamTech[e.team]).hp), 0.f, 1.f);
+        Cost invested = s.cost;
+        if (e.bld.tier >= 2 && e.kind == Kind::Barracks) { invested.wood += 100; invested.gold += 80; }
+        if (e.kind == Kind::GuardTower) { invested = stats(Kind::GuardTower).cost; }
+        addRes(e.team, Res::Food, static_cast<int>(invested.food * DECONSTRUCT_REFUND_RATE * hpRatio));
+        addRes(e.team, Res::Wood, static_cast<int>(invested.wood * DECONSTRUCT_REFUND_RATE * hpRatio));
+        addRes(e.team, Res::Gold, static_cast<int>(invested.gold * DECONSTRUCT_REFUND_RATE * hpRatio));
         e.bld.selfDestructing = false;
         e.alive = false;
         dirtyDead = true;
@@ -3459,6 +3745,8 @@ bool World::updateStructureEconomy(Entity& e, float dt) {
       e.hp = std::min(s.hp, e.hp + s.hp * 0.9f * applied);
       if (e.bld.progress >= 1.f) {
         e.bld.progress = 1.f;
+        e.bld.built = true;
+        e.hp = effectiveStats(e, teamTech[e.team]).hp;
         if (e.team == 0) emitSfx(SfxType::BuildComplete, e.pos, 0, true);
       }
     }
@@ -3476,9 +3764,31 @@ bool World::updateStructureEconomy(Entity& e, float dt) {
     e.bld.displayFarmers = e.bld.farmers;
   }
 
+  if (e.bld.upgrading) {
+    e.bld.upgradeTimer -= dt;
+    if (e.bld.upgradeTimer <= 0.f) {
+      e.bld.upgrading=false; e.bld.upgradeTimer=0.f;
+      if (e.kind == Kind::Barracks) {
+        e.bld.tier=2;
+        float oldMax=stats(e.kind).hp;
+        float ratio=std::clamp(e.hp/std::max(1.f,oldMax),0.f,1.f);
+        e.hp=std::max(1.f,effectiveStats(e,teamTech[e.team]).hp*ratio);
+      } else if (e.kind == Kind::WatchTower) {
+        float ratio=std::clamp(e.hp/std::max(1.f,stats(Kind::WatchTower).hp),0.f,1.f);
+        e.kind=Kind::GuardTower; e.bld.tier=2;
+        e.hp=std::max(1.f,effectiveStats(e,teamTech[e.team]).hp*ratio);
+      }
+      emitSfx(SfxType::TechComplete,e.pos,e.team,true);
+    }
+    e.bld.displayBuilders=0; e.bld.displayFarmers=0;
+    return false;
+  }
+
   if (!e.bld.queue.empty()) {
     e.bld.trainTimer += dt;
-    if (e.bld.trainTimer >= stats(e.bld.queue[0]).time) {
+    float trainTime = stats(e.bld.queue[0]).time;
+    if (e.kind == Kind::Barracks && e.bld.tier >= 2) trainTime *= 0.8f;
+    if (e.bld.trainTimer >= trainTime) {
       e.bld.trainTimer = 0.f;
       Kind k = e.bld.queue[0];
       e.bld.queue.erase(e.bld.queue.begin());
@@ -3569,12 +3879,14 @@ Entity& World::add(Kind k, int team, Vec2 pos) {
 void World::cleanupDead() {
   if (!dirtyDead) return;
   dirtyDead = false;
-  for (auto& e : ents) {
-    if (!e.alive && isStructure(e)) stamp(e, false);
-  }
   ents.erase(std::remove_if(ents.begin(), ents.end(),
                             [](const Entity& e) { return !e.alive; }),
              ents.end());
+  blocked = terrain;
+  occupied = terrain;
+  for (const auto& e : ents) {
+    if (e.alive && isStructure(e)) stamp(e, true);
+  }
   rebuildIndexes();
   syncFarmSlots();
 }
@@ -3624,6 +3936,10 @@ void World::reset() {
   aiTimer = 0.f;
   aiWave = AI_INITIAL_WAVE;
   ai = AIState{};
+  teamTech[0] = teamTech[1] = 1;
+  teamTechTimer[0] = teamTechTimer[1] = 0.f;
+  teamTechProgress[0] = teamTechProgress[1] = 0.f;
+  teamTechResearching[0] = teamTechResearching[1] = false;
   rng.seed(1234 + seedOffset++);
   init();
 }
@@ -3787,10 +4103,22 @@ void World::updateUnit(Entity& e, float dt) {
     case Order::Deconstruct:
       updateDeconstruct(e, dt);
       break;
+    case Order::Repair:
+      updateRepair(e, dt);
+      break;
   }
 }
 
 void World::updateStructure(Entity& e, float dt) {
+  if (e.bld.progress >= 1.f && e.bld.built) {
+    e.bld.timeSinceDamaged = std::min(999.f, e.bld.timeSinceDamaged + dt);
+    if (e.hp < effectiveStats(e, teamTech[e.team >= 0 && e.team < 2 ? e.team : 0]).hp &&
+        e.bld.timeSinceDamaged >= 12.f && !e.bld.deconstructing && !e.bld.upgrading) {
+      float maxHp = effectiveStats(e, teamTech[e.team >= 0 && e.team < 2 ? e.team : 0]).hp;
+      float rate = std::clamp(maxHp * 0.008f, 2.5f, 8.f);
+      e.hp = std::min(maxHp, e.hp + rate * dt);
+    }
+  }
   if (updateStructureEconomy(e, dt)) {
     updateStructureDefense(e, dt);
   }
@@ -3814,6 +4142,20 @@ void World::update(float dt) {
                     projectiles.end());
 
   if (state == 0) {
+    for (int team=0;team<2;team++) {
+      if (teamTechResearching[team]) {
+        bool hasHall=false;
+        for(int id:buildingIds){Entity* h=get(id);if(h&&h->alive&&h->team==team&&h->kind==Kind::Hall&&h->bld.progress>=1.f){hasHall=true;break;}}
+        if(!hasHall){ teamTechResearching[team]=false; teamTechProgress[team]=0.f; teamTechTimer[team]=0.f; }
+        else {
+          teamTechTimer[team]-=dt; teamTechProgress[team]=std::clamp(1.f-teamTechTimer[team]/30.f,0.f,1.f);
+          if(teamTechTimer[team]<=0.f){teamTechTimer[team]=0.f;teamTechProgress[team]=1.f;teamTechResearching[team]=false;teamTech[team]=2;
+            for(int id:buildingIds){Entity* b=get(id);if(b&&b->alive&&b->team==team&&b->bld.progress>=1.f){float oldMax=effectiveStats(*b,1).hp;float ratio=std::clamp(b->hp/std::max(1.f,oldMax),0.f,1.f);b->hp=std::max(1.f,effectiveStats(*b,2).hp*ratio);}}
+            for(int id:farmIds){Entity* f=get(id);if(f&&f->alive&&f->team==team&&f->bld.progress>=1.f){float oldMax=effectiveStats(*f,1).hp;float ratio=std::clamp(f->hp/std::max(1.f,oldMax),0.f,1.f);f->hp=std::max(1.f,effectiveStats(*f,2).hp*ratio);}}
+            emitSfx(SfxType::TechComplete,{0.f,0.f},team,false);}
+        }
+      }
+    }
     syncFarmSlots();
 
     aiTimer -= dt;
@@ -3958,6 +4300,10 @@ struct World {
   int aiWave = Balance::AI_INITIAL_WAVE;
   AIState ai;
   unsigned int seedOffset = 0;
+  int teamTech[2] = {1, 1};
+  float teamTechTimer[2] = {0.f, 0.f};
+  float teamTechProgress[2] = {0.f, 0.f};
+  bool teamTechResearching[2] = {false, false};
   std::mt19937 rng{1234};
 
   // ── Ressources (Game.cpp) ──
@@ -4055,8 +4401,15 @@ struct World {
   void updateGather(Entity& e, float dt);
   void updateBuild(Entity& e, float dt);
   void updateDeconstruct(Entity& e, float dt);
+  void updateRepair(Entity& e, float dt);
   bool train(Entity& b);
   bool train(Entity& b, Kind k);
+  bool startTech2(int team);
+  bool cancelTech2(int team);
+  bool startBarracksUpgrade(Entity& b);
+  bool cancelBuildingUpgrade(Entity& b);
+  bool startTowerUpgrade(Entity& b);
+  bool orderRepair(Entity& e, int buildingId);
   bool cancelTrain(Entity& b, size_t queueIndex);
   bool cancelBuild(Entity& b);
   bool updateStructureEconomy(Entity& e, float dt);
@@ -4126,9 +4479,13 @@ Entity& World::addStructure(Kind k, int team, int tx, int ty, bool complete) {
   if (k == Kind::Farm) {
     e.bld.farmSlots.assign(MAX_FARMERS, -1);
   }
+  e.bld.built = complete;
   if (!complete) {
     e.bld.progress = 0.f;
     e.hp = stats(k).hp * 0.1f;
+  } else {
+    e.bld.progress = 1.f;
+    e.bld.timeSinceDamaged = 999.f;
   }
   stamp(e, true);
   return e;
@@ -4286,7 +4643,7 @@ void World::updateFog() {
     for (int id : ids) {
       const Entity* e = get(id);
       if (!e || !e->alive || e->team != 0) continue;
-      float r = stats(e->kind).sight;
+      float r = effectiveStats(*e, teamTech[0]).sight;
       int cx = tileOf(e->pos.x);
       int cy = tileOf(e->pos.y);
       int ri = static_cast<int>(std::ceil(r));
@@ -4850,6 +5207,15 @@ void bakeAll() {
     fadeEdges(b, 2.f, 18.f);
   }
   {
+    auto& b=slot(SfxType::UnitReadyMilitia); b=makeBuf(0.25f);addTone(b,0.f,0.16f,330.f,330.f,0.20f,1,5.f);fadeEdges(b,2.f,16.f);
+  }
+  {
+    auto& b=slot(SfxType::UpgradeStart); b=makeBuf(0.45f);addTone(b,0.f,0.22f,440.f,660.f,0.25f,0,5.f);addTone(b,0.18f,0.27f,660.f,880.f,0.22f,1,4.f);fadeEdges(b,3.f,20.f);
+  }
+  {
+    auto& b=slot(SfxType::TechComplete); b=makeBuf(0.55f);addTone(b,0.f,0.18f,523.f,523.f,0.30f,0,5.f);addTone(b,0.16f,0.20f,659.f,659.f,0.28f,1,5.f);addTone(b,0.32f,0.23f,784.f,784.f,0.26f,0,5.f);fadeEdges(b,3.f,25.f);
+  }
+  {
     auto& b = slot(SfxType::GatherTick);
     b = makeBuf(0.06f);
     addTone(b, 0.f, 0.045f, 240.f, 115.f, 0.24f, 0, 10.f);
@@ -4879,6 +5245,9 @@ void bakeAll() {
     addNoise(b, 0.f, 0.30f, 0.42f, 6.2f, 680.f, 0.f, 179u);
     addNoise(b, 0.f, 0.05f, 0.24f, 11.f, 2200.f, 400.f, 211u);
     fadeEdges(b, 1.5f, 25.f);
+  }
+  {
+    auto& b=slot(SfxType::TowerShot); b=makeBuf(0.18f);addTone(b,0.f,0.11f,280.f,90.f,0.32f,1,8.f);addNoise(b,0.f,0.12f,0.20f,10.f,1800.f,500.f,187u);fadeEdges(b,1.f,12.f);
   }
   {
     auto& b = slot(SfxType::UnderAttack);
@@ -5101,7 +5470,7 @@ void flushWorld(World& w, Vec2 cam, float zoom, bool paused) {
 
   for (const SfxEvent& ev : w.sfx) {
     if (!ev.worldSpace) {
-      pushVoice(ev.type, 1.f, 1.f, 0.f);
+      if (ev.team == 0 || ev.team == -1) pushVoice(ev.type, 1.f, 1.f, 0.f);
       continue;
     }
 
@@ -5116,7 +5485,10 @@ void flushWorld(World& w, Vec2 cam, float zoom, bool paused) {
       continue;
     }
     if (ev.type == SfxType::BuildComplete ||
+        ev.type == SfxType::UpgradeStart ||
+        ev.type == SfxType::TechComplete ||
         ev.type == SfxType::UnitReadyWorker ||
+        ev.type == SfxType::UnitReadyMilitia ||
         ev.type == SfxType::UnitReadyArcher ||
         ev.type == SfxType::UnitReadyScout ||
         ev.type == SfxType::UnitReadyWarrior ||
@@ -6060,6 +6432,19 @@ void command(World& w, const UIState& ui, Vec2 wp, bool append) {
       issueGroupMove(w, walkers, wp, false, false);
       w.addPing(t->pos, 255, 180, 50);
       Audio::play(issuedBuild ? SfxType::OrderBuild : SfxType::OrderMove);
+    } else if (t && t->team == 0 && isOwnedStructure(*t) &&
+               t->bld.progress >= 1.f &&
+               t->hp < effectiveStats(*t, w.teamTech[0]).hp &&
+               !(isDropOff(*t) && std::any_of(us.begin(),us.end(),[](const Entity* u){return u->kind==Kind::Worker&&u->gather.carried>0;}))) {
+      bool issuedRepair=false;
+      std::vector<Entity*> walkers;
+      for(auto* u:us){
+        if(u->kind==Kind::Worker){         if (w.orderRepair(*u,t->id)) issuedRepair=true; }
+        else walkers.push_back(u);
+      }
+      issueGroupMove(w,walkers,wp,false,false);
+      w.addPing(t->pos,120,255,120);
+      if(issuedRepair) Audio::play(SfxType::OrderBuild); else Audio::play(SfxType::OrderMove);
     } else if (t && isGatherableFor(*t, 0)) {
       bool issuedGather = false;
       std::vector<Entity*> walkers;
@@ -6178,7 +6563,7 @@ bool hasCombatSelected(const World& w, const UIState& ui) {
   for (int id : ui.sel) {
     const Entity* e = w.get(id);
     if (e && e->alive && e->team == 0 &&
-        (e->kind == Kind::Archer || e->kind == Kind::Warrior)) {
+        !isStructure(*e) && stats(e->kind).damage > 0.f) {
       return true;
     }
   }
@@ -6506,6 +6891,17 @@ void trainWarriorSelected(World& w, const UIState& ui) {
   else if (barracks > 0) Audio::play(SfxType::Error);
 }
 
+void trainKindSelected(World& w, const UIState& ui, Kind k) {
+  int started=0, producers=0;
+  for(int id:ui.sel) if(Entity* e=w.get(id)) {
+    if(e->team==0 && isProducer(*e) && e->bld.progress>=1.f && !e->bld.deconstructing && !e->bld.selfDestructing) {
+      producers++;
+      if(w.train(*e,k)) started++;
+    }
+  }
+  if(started>0) Audio::play(SfxType::TrainStart); else if(producers>0) Audio::play(SfxType::Error);
+}
+
 void placeAtMouse(World& w, UIState& ui) {
   int n = stats(ui.placeKind).tiles;
   Vec2 wp = ui.s2w(ui.mx, ui.my);
@@ -6657,9 +7053,24 @@ void handleAction(UIAction action, int payload, World& w, UIState& ui,
     case UIAction::PlaceHall:
       Audio::play(SfxType::UIButton);
       ui.attackMoveMode = false;
+      ui.repairMode = false;
       clearRightDrag(ui);
       ui.placing = true;
       ui.placeKind = Kind::Hall;
+      break;
+    case UIAction::RepairMode:
+      if (hasWorkerSelected(w, ui)) {
+        ui.placing = false;
+        ui.attackMoveMode = false;
+        clearRightDrag(ui);
+        ui.repairMode = !ui.repairMode;
+        Audio::play(SfxType::UIButton);
+      }
+      break;
+    case UIAction::AdvanceTech2:
+      if (ui.sel.size() == 1) {
+        if (Entity* b = w.get(ui.sel[0])) w.startTech2(b->team);
+      }
       break;
     case UIAction::TrainUnit:
       trainSelected(w, ui);
@@ -6738,6 +7149,9 @@ void handleKeyDown(const SDL_KeyboardEvent& kev, World& w, UIState& ui) {
       if (ui.rdragPending || ui.rdragActive) {
         clearRightDrag(ui);
         Audio::play(SfxType::UIButton);
+      } else if (ui.repairMode) {
+        ui.repairMode = false;
+        Audio::play(SfxType::UIButton);
       } else if (ui.placing) {
         ui.placing = false;
         Audio::play(SfxType::UIButton);
@@ -6791,7 +7205,7 @@ void handleKeyDown(const SDL_KeyboardEvent& kev, World& w, UIState& ui) {
       return;
     }
 
-    if (ctrl && key == SDLK_d) {
+    if (ctrl && sc == SDL_SCANCODE_D) {
       if (hasSelfDestructibleSelected(w, ui)) {
         selfDestructSelectedBuildings(w, ui);
       }
@@ -6818,61 +7232,76 @@ void handleKeyDown(const SDL_KeyboardEvent& kev, World& w, UIState& ui) {
   bool hasCombat = hasCombatSelected(w, ui);
   bool hasWorkers = hasWorkerSelected(w, ui);
 
-  if (!kev.repeat && key == SDLK_f) {
+  if (!kev.repeat && sc == SDL_SCANCODE_F) {
     if (hasCombat) {
-      ui.placing = false;
-      clearRightDrag(ui);
-      ui.attackMoveMode = true;
-      Audio::play(SfxType::UIButton);
-      return;
+      ui.placing = false; ui.repairMode=false; clearRightDrag(ui); ui.attackMoveMode = true;
+      Audio::play(SfxType::UIButton); return;
     }
     if (hasWorkers) {
-      ui.attackMoveMode = false;
-      clearRightDrag(ui);
-      ui.placing = true;
-      ui.placeKind = Kind::Farm;
-      Audio::play(SfxType::UIButton);
-      return;
+      ui.attackMoveMode=false; ui.repairMode=false; clearRightDrag(ui); ui.placing=true; ui.placeKind=Kind::Farm;
+      Audio::play(SfxType::UIButton); return;
     }
   }
 
-  if (hasWorkers) {
-    if (!kev.repeat && key == SDLK_e) {
-      ui.attackMoveMode = false;
-      clearRightDrag(ui);
-      ui.placing = true;
-      ui.placeKind = Kind::Depot;
-      Audio::play(SfxType::UIButton);
-    } else if (!kev.repeat && key == SDLK_b) {
-      ui.attackMoveMode = false;
-      clearRightDrag(ui);
-      ui.placing = true;
-      ui.placeKind = Kind::Barracks;
-      Audio::play(SfxType::UIButton);
-    } else if (!kev.repeat && key == SDLK_h) {
-      ui.attackMoveMode = false;
-      clearRightDrag(ui);
-      ui.placing = true;
-      ui.placeKind = Kind::Hall;
-      Audio::play(SfxType::UIButton);
-    }
+  if (hasWorkers && !hasProducerSelected(w, ui)) {
+    if (!kev.repeat && sc == SDL_SCANCODE_E) { ui.attackMoveMode=false;ui.repairMode=false;clearRightDrag(ui);ui.placing=true; ui.placeKind=Kind::Depot; Audio::play(SfxType::UIButton); }
+    else if (!kev.repeat && sc == SDL_SCANCODE_B) { ui.attackMoveMode=false;ui.repairMode=false;clearRightDrag(ui);ui.placing=true; ui.placeKind=Kind::Barracks; Audio::play(SfxType::UIButton); }
+    else if (!kev.repeat && sc == SDL_SCANCODE_H) { ui.attackMoveMode=false;ui.repairMode=false;clearRightDrag(ui);ui.placing=true; ui.placeKind=Kind::Hall; Audio::play(SfxType::UIButton); }
+    else if (!kev.repeat && sc == SDL_SCANCODE_T) { ui.attackMoveMode=false;ui.repairMode=false;clearRightDrag(ui);ui.placing=true; ui.placeKind=Kind::WatchTower; Audio::play(SfxType::UIButton); }
+    else if (!kev.repeat && sc == SDL_SCANCODE_Y && w.teamTech[0]>=2) { ui.attackMoveMode=false;ui.repairMode=false;clearRightDrag(ui);ui.placing=true; ui.placeKind=Kind::Stable; Audio::play(SfxType::UIButton); }
+    else if (!kev.repeat && sc == SDL_SCANCODE_N && w.teamTech[0]>=2) { ui.attackMoveMode=false;ui.repairMode=false;clearRightDrag(ui);ui.placing=true; ui.placeKind=Kind::Foundry; Audio::play(SfxType::UIButton); }
   }
 
-  if (!kev.repeat && key == SDLK_q && hasProducerSelected(w, ui)) {
-    trainSelected(w, ui);
-  }
-
-  if (!kev.repeat && key == SDLK_e && !hasWorkers) {
+  if (!kev.repeat && sc == SDL_SCANCODE_Q && (hasHallSelected(w, ui) || hasBarracksSelected(w, ui))) trainSelected(w, ui);
+  if (!kev.repeat && sc == SDL_SCANCODE_E && !hasWorkers) {
     if (hasHallSelected(w, ui)) trainScoutSelected(w, ui);
-    if (hasBarracksSelected(w, ui)) trainWarriorSelected(w, ui);
+    if (hasBarracksSelected(w, ui)) trainKindSelected(w, ui, w.teamTech[0]>=2 ? Kind::Warrior : Kind::Archer);
+  }
+  if (!kev.repeat && sc == SDL_SCANCODE_C && hasBarracksSelected(w, ui)) trainKindSelected(w,ui,Kind::Militia);
+  if (!kev.repeat && sc == SDL_SCANCODE_V && hasBarracksSelected(w, ui)) trainKindSelected(w,ui,Kind::Pikeman);
+  if (!kev.repeat && sc == SDL_SCANCODE_T && hasBarracksSelected(w, ui) && w.teamTech[0]>=2) trainKindSelected(w,ui,Kind::Musketeer);
+  if (!kev.repeat && sc == SDL_SCANCODE_B && hasBarracksSelected(w, ui) && w.teamTech[0]>=2) trainKindSelected(w,ui,Kind::Skirmisher);
+  if (!kev.repeat && sc == SDL_SCANCODE_Q) {
+    bool started=false, failed=false;
+    for(int id:ui.sel) if(Entity* b=w.get(id)){
+      if(b->kind==Kind::Stable){if(w.train(*b,Kind::Hussar))started=true;else failed=true;}
+      if(b->kind==Kind::Foundry){if(w.train(*b,Kind::Grenadier))started=true;else failed=true;}
+    }
+    if(started)Audio::play(SfxType::TrainStart);else if(failed)Audio::play(SfxType::Error);
+  }
+  if (!kev.repeat && sc == SDL_SCANCODE_E) {
+    bool started=false, failed=false;
+    for(int id:ui.sel) if(Entity* b=w.get(id)){
+      if(b->kind==Kind::Stable){if(w.train(*b,Kind::Dragoon))started=true;else failed=true;}
+      if(b->kind==Kind::Foundry){if(w.train(*b,Kind::Falconet))started=true;else failed=true;}
+    }
+    if(started)Audio::play(SfxType::TrainStart);else if(failed)Audio::play(SfxType::Error);
   }
 
-  if (!kev.repeat && key == SDLK_r &&
+  if (!kev.repeat && sc == SDL_SCANCODE_G) {
+    if (ui.sel.size()==1) if(Entity* b=w.get(ui.sel[0])) {
+      if(b->kind==Kind::Hall) w.startTech2(b->team);
+      else if(b->kind==Kind::Barracks) w.startBarracksUpgrade(*b);
+      else if(b->kind==Kind::WatchTower) w.startTowerUpgrade(*b);
+    }
+  }
+
+  if (!kev.repeat && sc == SDL_SCANCODE_V && hasWorkers) {
+    ui.placing = false;
+    ui.attackMoveMode = false;
+    clearRightDrag(ui);
+    ui.repairMode = !ui.repairMode;
+    Audio::play(SfxType::UIButton);
+  }
+
+  if (!kev.repeat && sc == SDL_SCANCODE_R &&
       !hasUnitSelected(w, ui) && hasDeconstructibleSelected(w, ui)) {
     deconstructSelectedBuildings(w, ui);
   }
 
-  if (!kev.repeat && (key == SDLK_x || key == SDLK_DELETE)) {
+  if (!kev.repeat && (sc == SDL_SCANCODE_X || sc == SDL_SCANCODE_DELETE)) {
+    if (ui.sel.size()==1) if(Entity* b=w.get(ui.sel[0])) if(b->bld.upgrading) w.cancelBuildingUpgrade(*b);
+    if (hasHallSelected(w,ui) && ui.sel.size()==1) w.cancelTech2(0);
     if (hasSelfDestructingSelected(w, ui)) {
       cancelSelfDestructSelectedBuildings(w, ui);
     } else if (hasDeconstructingSelected(w, ui)) {
@@ -6941,6 +7370,30 @@ void handleMouseDown(const SDL_MouseButtonEvent& ev, World& w, UIState& ui,
     if (inMini) {
       Vec2 wp = minimapToWorld(ev.x, ev.y, mx0, my0);
       centerCameraOn(ui, wp);
+      return;
+    }
+    if (ui.repairMode) {
+      Vec2 wp = ui.s2w(ev.x, ev.y);
+      Entity* t = pickWorld(w, wp);
+      if (t && t->alive && t->team == 0 && isOwnedStructure(*t) && t->bld.progress >= 1.f) {
+        int issued = 0;
+        for (int id : ui.sel) {
+          if (Entity* u = w.get(id)) {
+            if (u->alive && u->team == 0 && u->kind == Kind::Worker) {
+              if (w.orderRepair(*u, t->id)) issued++;
+            }
+          }
+        }
+        if (issued > 0) {
+          w.addPing(t->pos, 120, 255, 120);
+          Audio::play(SfxType::OrderBuild);
+        } else {
+          Audio::play(SfxType::Error);
+        }
+      } else {
+        Audio::play(SfxType::Error);
+      }
+      ui.repairMode = false;
       return;
     }
     if (ui.placing) {
@@ -7123,6 +7576,19 @@ const char* tr(const UIState& ui, const char* french, const char* english) {
   return ui.language == Language::English ? english : french;
 }
 
+std::string costLabel(const UIState& ui, const Cost& cost) {
+  std::string out;
+  auto append = [&](int value, const char* french, const char* english) {
+    if (value <= 0) return;
+    if (!out.empty()) out += " / ";
+    out += std::to_string(value) + " " + tr(ui, french, english);
+  };
+  append(cost.food, "NOURR.", "FOOD");
+  append(cost.wood, "BOIS", "WOOD");
+  append(cost.gold, "OR", "GOLD");
+  return out.empty() ? "0" : out;
+}
+
 void teamColor(int team, int& R, int& G, int& B) {
   if (team == 0) { R = 70; G = 130; B = 255; }
   else if (team == 1) { R = 235; G = 70; B = 60; }
@@ -7298,14 +7764,16 @@ void drawEntity(SDL_Renderer* r, const World& w, const UIState& ui, const Entity
     if (selected) {
       Draw::frame(r, px - 2, py - 2, sz + 4, sz + 4, 255, 255, 255);
       Draw::frame(r, px - 3, py - 3, sz + 6, sz + 6, 255, 255, 255);
-      if (e.kind == Kind::Hall && e.bld.progress >= 1.f) {
+      if (e.bld.progress >= 1.f && (e.kind == Kind::Hall || e.kind == Kind::WatchTower || e.kind == Kind::GuardTower)) {
+        const Stats es=effectiveStats(e,w.teamTech[e.team>=0&&e.team<2?e.team:0]);
         SDL_SetRenderDrawColor(r, 255, 200, 80, 110);
-        Draw::circle(r, sx, sy, static_cast<int>(s.range + s.tiles * TILE * 0.5f));
+        Draw::circle(r, sx, sy, static_cast<int>(es.range + es.tiles * TILE * 0.5f));
       }
     }
-    if (!isResourceNode(e) && e.hp < s.hp) {
+    const Stats es=effectiveStats(e,w.teamTech[e.team>=0&&e.team<2?e.team:0]);
+    if (!isResourceNode(e) && e.hp < es.hp) {
       Draw::rect(r, px, py - 7, sz, 4, 60, 0, 0);
-      Draw::rect(r, px, py - 7, static_cast<int>(sz * e.hp / s.hp), 4, 60, 220, 60);
+      Draw::rect(r, px, py - 7, static_cast<int>(sz * std::clamp(e.hp/es.hp,0.f,1.f)), 4, 60, 220, 60);
     }
     return;
   }
@@ -7676,17 +8144,54 @@ void drawMinimapAndHud(SDL_Renderer* r, const World& w, const UIState& ui) {
           header = std::string(tr(ui, "DESTR. ", "SELF-DESTRUCT: ")) + std::to_string(secs) +
                    tr(ui, "S - [X] ANNULER (0%)", "S - [X] CANCEL (0%)");
         } else if (e->team == 0 && e->bld.deconstructing) {
-          header = tr(ui, "DEMANT. (75%) - [X] STOP | [CTRL+D] 0%",
-                          "DECONSTRUCTING (75%) - [X] STOP | [CTRL+D] 0%");
+          header = tr(ui, "DEMANT. (60%) - [X] STOP | [CTRL+D] 0%",
+                          "DECONSTRUCTING (60%) - [X] STOP | [CTRL+D] 0%");
         } else {
+          bool hasCompletedBarracks = false;
+          if (e->kind == Kind::Hall) {
+            for (int id : w.buildingIds) {
+              if (const Entity* b = w.get(id)) {
+                if (b->alive && b->team == 0 && b->kind == Kind::Barracks &&
+                    b->bld.progress >= 1.f && !b->bld.deconstructing) {
+                  hasCompletedBarracks = true;
+                  break;
+                }
+              }
+            }
+          }
           switch (e->kind) {
             case Kind::Worker:   header = tr(ui, "CONSTRUCTEUR - SHIFT+CLIC: FILE DEPLACEMENT", "WORKER - SHIFT+CLICK: MOVE QUEUE"); break;
             case Kind::Archer:   header = tr(ui, "ARCHER - [F] FIGHT-DEPL. / SHIFT+CLIC: FILE", "ARCHER - [F] ATTACK-MOVE / SHIFT+CLICK: QUEUE"); break;
             case Kind::Scout:    header = tr(ui, "ECLAIREUR - VISION / SHIFT+CLIC: FILE", "SCOUT - WIDE VISION / SHIFT+CLICK: QUEUE"); break;
             case Kind::Warrior:  header = tr(ui, "GUERRIER - [F] FIGHT-DEPL. / SHIFT+CLIC: FILE", "WARRIOR - [F] ATTACK-MOVE / SHIFT+CLICK: QUEUE"); break;
-            case Kind::Hall:     header = e->bld.progress < 1.f ? tr(ui, "QG (CHANTIER) - [X] 100% | [CTRL+D] 0%", "HALL (BUILDING) - [X] 100% | [CTRL+D] 0%") : tr(ui, "QG - [Q] OUVR. [E] ECL. | [R] DEM. [CTRL+D]", "HALL - [Q] WRK [E] SCOUT | [R] DEC. [CTRL+D]"); break;
+            case Kind::Militia: header = tr(ui, "MILICE", "MILITIA"); break;
+            case Kind::Pikeman: header = tr(ui, "PIQUIER", "PIKEMAN"); break;
+            case Kind::Musketeer: header = tr(ui, "MOUSQUETTAIRE", "MUSKETEER"); break;
+            case Kind::Skirmisher: header = tr(ui, "TIREUR", "SKIRMISHER"); break;
+            case Kind::Hussar: header = tr(ui, "HUSSARD", "HUSSAR"); break;
+            case Kind::Dragoon: header = tr(ui, "DRAGON", "DRAGOON"); break;
+            case Kind::Grenadier: header = tr(ui, "GRENADE", "GRENADIER"); break;
+            case Kind::Falconet: header = tr(ui, "FALCONET", "FALCONET"); break;
+            case Kind::WatchTower: header = tr(ui, "TOUR DE Garde", "WATCH TOWER"); break;
+            case Kind::GuardTower: header = tr(ui, "TOUR DE GARDE", "GUARD TOWER"); break;
+            case Kind::Stable: header = tr(ui, "ÉCURIE", "STABLE"); break;
+            case Kind::Foundry: header = tr(ui, "FOUNDERIE", "FOUNDRY"); break;
+            case Kind::Hall:
+              if (e->bld.progress < 1.f) {
+                header = tr(ui, "QG (CHANTIER) - [X] 100% | [CTRL+D] 0%", "HALL (BUILDING) - [X] 100% | [CTRL+D] 0%");
+              } else if (w.teamTech[0] >= 2) {
+                header = tr(ui, "QG - TECH 2 TERMINÉE", "HALL - TECH 2 COMPLETE");
+              } else if (w.teamTechResearching[0]) {
+                header = tr(ui, "QG - [G] TECH 2 EN COURS", "HALL - [G] TECH 2 RESEARCHING");
+              } else if (!hasCompletedBarracks) {
+                header = tr(ui, "QG - [G] TECH 2: PRÉREQUIS CASERNE TERMINÉE", "HALL - [G] TECH 2: REQUIRES COMPLETED BARRACKS");
+              } else {
+                header = std::string(tr(ui, "QG - [G] TECH 2 (", "HALL - [G] TECH 2 (")) +
+                         costLabel(ui, Cost{200, 0, 150}) + tr(ui, ")", ")");
+              }
+              break;
             case Kind::Barracks: header = e->bld.progress < 1.f ? tr(ui, "CASERNE (CHANTIER) - [X] 100% | [CTRL+D]", "BARRACKS (BUILDING) - [X] 100% | [CTRL+D]") : tr(ui, "CASERNE - [Q] ARCH. [E] GUER. | [R] DEM. [CTRL+D]", "BARRACKS - [Q] ARCH [E] WARR | [R] DEC. [CTRL+D]"); break;
-            case Kind::Depot:    header = e->bld.progress < 1.f ? tr(ui, "DEPOT (CHANTIER) - [X] 100% | [CTRL+D]", "DEPOT (BUILDING) - [X] 100% | [CTRL+D]") : tr(ui, "DEPOT - [R] DEM. 75% | [CTRL+D] DETR.", "DEPOT - [R] DECON. 75% | [CTRL+D] DESTROY"); break;
+            case Kind::Depot:    header = e->bld.progress < 1.f ? tr(ui, "DEPOT (CHANTIER) - [X] 100% | [CTRL+D]", "DEPOT (BUILDING) - [X] 100% | [CTRL+D]") : tr(ui, "DEPOT - [R] DEM. 60% | [CTRL+D] DETR.", "DEPOT - [R] DECON. 60% | [CTRL+D] DESTROY"); break;
             case Kind::Farm:     header = e->bld.progress < 1.f ? tr(ui, "FERME (CHANTIER) - [X] 100% | [CTRL+D]", "FARM (BUILDING) - [X] 100% | [CTRL+D]") : tr(ui, "FERME (MAX 2) - [R] DEM. | [CTRL+D] 0%", "FARM (MAX 2) - [R] DECON. | [CTRL+D] 0%"); break;
             case Kind::Mine:     header = tr(ui, "MINE D OR", "GOLD MINE"); break;
             case Kind::Tree:     header = tr(ui, "ARBRE", "TREE"); break;
@@ -7736,8 +8241,8 @@ void drawMainMenu(SDL_Renderer* r, const UIState& ui) {
                      tr(ui, "[F] FERME  [E] DEPOT  [B] CASERNE  [H] QG  |  [Q]/[E] PRODUIRE",
                          "[F] FARM  [E] DEPOT  [B] BARRACKS  [H] HALL  |  [Q]/[E] TRAIN"), 1, 185, 195, 210);
   Draw::textCentered(r, SCREEN_W / 2, hy + 100,
-                     tr(ui, "[R] DEMANTELER (75%)  |  [CTRL+D] DETRUIRE (0%, 4S)  |  [X] ANNULER",
-                         "[R] DECONSTRUCT (75%)  |  [CTRL+D] DESTROY (0%, 4S)  |  [X] CANCEL"), 1, 185, 195, 210);
+                     tr(ui, "[R] DEMANTELER (60%)  |  [CTRL+D] DETRUIRE (0%, 4S)  |  [X] ANNULER",
+                         "[R] DECONSTRUCT (60%)  |  [CTRL+D] DESTROY (0%, 4S)  |  [X] CANCEL"), 1, 185, 195, 210);
   Draw::textCentered(r, SCREEN_W / 2, hy + 120,
                      tr(ui, "[ECHAP] PAUSE  |  WASD/FLECHES: CAM  |  MOLETTE/+/-: ZOOM  |  [M]: SON",
                          "[ESC] PAUSE  |  WASD/ARROWS: CAMERA  |  WHEEL/+/-: ZOOM  |  [M]: SOUND"), 1, 185, 195, 210);
@@ -7849,15 +8354,16 @@ std::vector<UIButton> activeButtons(const World& w, const UIState& ui) {
                    UIAction::AttackMoveMode, true, -1, ui.attackMoveMode ? 2 : 0});
   } else if (hasCombat && hasWorkers) {
     out.push_back({18,  y, 156, 46, tr(ui, "[F] FIGHT", "[F] FIGHT"), tr(ui, "ARMEE", "ARMY"), UIAction::AttackMoveMode, true, -1, ui.attackMoveMode ? 2 : 0});
-    out.push_back({182, y, 108, 46, tr(ui, "FERME", "FARM"), tr(ui, "60B", "60W"), UIAction::PlaceFarm, w.canAfford(0, stats(Kind::Farm).cost)});
-    out.push_back({298, y, 108, 46, tr(ui, "[E] DEPOT", "[E] DEPOT"), tr(ui, "75B", "75W"), UIAction::PlaceDepot, w.canAfford(0, stats(Kind::Depot).cost)});
-    out.push_back({414, y, 114, 46, tr(ui, "[B] CAS.", "[B] BARR."), tr(ui, "200B", "200W"), UIAction::PlaceBarracks, w.canAfford(0, stats(Kind::Barracks).cost)});
-    out.push_back({536, y, 108, 46, tr(ui, "[H] QG", "[H] HALL"), tr(ui, "500B 200O", "500W 200G"), UIAction::PlaceHall, w.canAfford(0, stats(Kind::Hall).cost)});
+    out.push_back({182, y, 108, 46, tr(ui, "FERME", "FARM"), costLabel(ui, stats(Kind::Farm).cost), UIAction::PlaceFarm, w.canAfford(0, stats(Kind::Farm).cost)});
+    out.push_back({298, y, 108, 46, tr(ui, "[E] DEPOT", "[E] DEPOT"), costLabel(ui, stats(Kind::Depot).cost), UIAction::PlaceDepot, w.canAfford(0, stats(Kind::Depot).cost)});
+    out.push_back({414, y, 114, 46, tr(ui, "[B] CAS.", "[B] BARR."), costLabel(ui, stats(Kind::Barracks).cost), UIAction::PlaceBarracks, w.canAfford(0, stats(Kind::Barracks).cost)});
+    out.push_back({536, y, 108, 46, tr(ui, "[H] QG", "[H] HALL"), costLabel(ui, stats(Kind::Hall).cost), UIAction::PlaceHall, w.canAfford(0, stats(Kind::Hall).cost)});
   } else if (hasWorkers) {
-    out.push_back({18,  y, 142, 46, tr(ui, "[F] FERME", "[F] FARM"), "60 " + std::string(tr(ui, "BOIS", "WOOD")), UIAction::PlaceFarm, w.canAfford(0, stats(Kind::Farm).cost)});
-    out.push_back({170, y, 142, 46, tr(ui, "[E] DEPOT", "[E] DEPOT"), "75 " + std::string(tr(ui, "BOIS", "WOOD")), UIAction::PlaceDepot, w.canAfford(0, stats(Kind::Depot).cost)});
-    out.push_back({322, y, 162, 46, tr(ui, "[B] CASERNE", "[B] BARRACKS"), "200 " + std::string(tr(ui, "BOIS", "WOOD")), UIAction::PlaceBarracks, w.canAfford(0, stats(Kind::Barracks).cost)});
-    out.push_back({494, y, 150, 46, tr(ui, "[H] QG", "[H] HALL"), tr(ui, "500 BOIS / 200 OR", "500 WOOD / 200 GOLD"), UIAction::PlaceHall, w.canAfford(0, stats(Kind::Hall).cost)});
+    out.push_back({18, y, 142, 46, tr(ui, "[V] REPARER", "[V] REPAIR"), tr(ui, "OUVRIER", "WORKER"), UIAction::RepairMode, true, -1, ui.repairMode ? 2 : 0});
+    out.push_back({170,  y, 142, 46, tr(ui, "[F] FERME", "[F] FARM"), costLabel(ui, stats(Kind::Farm).cost), UIAction::PlaceFarm, w.canAfford(0, stats(Kind::Farm).cost)});
+    out.push_back({322, y, 142, 46, tr(ui, "[E] DEPOT", "[E] DEPOT"), costLabel(ui, stats(Kind::Depot).cost), UIAction::PlaceDepot, w.canAfford(0, stats(Kind::Depot).cost)});
+    out.push_back({474, y, 162, 46, tr(ui, "[B] CASERNE", "[B] BARRACKS"), costLabel(ui, stats(Kind::Barracks).cost), UIAction::PlaceBarracks, w.canAfford(0, stats(Kind::Barracks).cost)});
+    out.push_back({646, y, 150, 46, tr(ui, "[H] QG", "[H] HALL"), costLabel(ui, stats(Kind::Hall).cost), UIAction::PlaceHall, w.canAfford(0, stats(Kind::Hall).cost)});
   } else {
     bool hasProd = Input::hasProducerSelected(w, ui);
     bool hasSite = Input::hasUnderConstructionSelected(w, ui);
@@ -7886,12 +8392,12 @@ std::vector<UIButton> activeButtons(const World& w, const UIState& ui) {
         if (b->kind == Kind::Hall) {
           out.push_back({18, y, 116, 46,
                          tr(ui, "[Q] OUVR.", "[Q] WRK"),
-                         tr(ui, "100N", "100F"),
+                         costLabel(ui, stats(Kind::Worker).cost),
                          UIAction::TrainUnit,
                          w.canAfford(0, stats(Kind::Worker).cost)});
           out.push_back({140, y, 116, 46,
                          tr(ui, "[E] ECL.", "[E] SCOUT"),
-                         tr(ui, "45N", "45F"),
+                         costLabel(ui, stats(Kind::Scout).cost),
                          UIAction::TrainScout,
                          w.canAfford(0, stats(Kind::Scout).cost)});
           qStartX = 264;
@@ -7900,12 +8406,12 @@ std::vector<UIButton> activeButtons(const World& w, const UIState& ui) {
         } else {
           out.push_back({18, y, 116, 46,
                          tr(ui, "[Q] ARCH.", "[Q] ARCH"),
-                         tr(ui, "90N/40B", "90F/40W"),
+                         costLabel(ui, stats(Kind::Archer).cost),
                          UIAction::TrainUnit,
                          w.canAfford(0, stats(Kind::Archer).cost)});
           out.push_back({140, y, 116, 46,
                          tr(ui, "[E] GUER.", "[E] WARR"),
-                         tr(ui, "100N/25O", "100F/25G"),
+                         costLabel(ui, stats(Kind::Warrior).cost),
                          UIAction::TrainWarrior,
                          w.canAfford(0, stats(Kind::Warrior).cost)});
           qStartX = 264;
@@ -7917,11 +8423,20 @@ std::vector<UIButton> activeButtons(const World& w, const UIState& ui) {
           if (b->bld.queue[q] == Kind::Worker) unitTag = tr(ui, "C", "W");
           else if (b->bld.queue[q] == Kind::Scout) unitTag = tr(ui, "E", "S");
           else if (b->bld.queue[q] == Kind::Warrior) unitTag = tr(ui, "G", "WR");
+          else if (b->bld.queue[q] == Kind::Militia) unitTag="M";
+          else if (b->bld.queue[q] == Kind::Pikeman) unitTag="P";
+          else if (b->bld.queue[q] == Kind::Musketeer) unitTag="MK";
+          else if (b->bld.queue[q] == Kind::Skirmisher) unitTag="SK";
+          else if (b->bld.queue[q] == Kind::Hussar) unitTag="H";
+          else if (b->bld.queue[q] == Kind::Dragoon) unitTag="D";
+          else if (b->bld.queue[q] == Kind::Grenadier) unitTag="G";
+          else if (b->bld.queue[q] == Kind::Falconet) unitTag="F";
+          else if (b->bld.queue[q] == Kind::Archer) unitTag="A";
           out.push_back({qStartX + static_cast<int>(q) * qStep, SCREEN_H - 52, qWidth, 36,
                          unitTag, "X", UIAction::CancelQueue, true,
                          static_cast<int>(q), 2});
         }
-        out.push_back({452, y, 96, 46, tr(ui, "[R] DEM", "[R] DECON"), "75%",
+        out.push_back({452, y, 96, 46, tr(ui, "[R] DEM", "[R] DECON"),         "60%",
                        UIAction::DeconstructBuild, true, -1, 1});
         out.push_back({556, y, 90, 46, "CTRL+D", "0% (4S)",
                        UIAction::SelfDestructBuild, true, -1, 2});
@@ -7944,8 +8459,8 @@ std::vector<UIButton> activeButtons(const World& w, const UIState& ui) {
           std::string lbl = tr(ui, "[Q] PRODUIRE", "[Q] TRAIN");
           std::string sub = tr(ui, "SEL. MIXTE", "MIXED SEL.");
           int bw = 172;
-          if (hasHall && !hasBar) { lbl = tr(ui, "[Q] CONSTR.", "[Q] WORKER"); sub = tr(ui, "100 NOURR.", "100 FOOD"); bw = 152; }
-          else if (hasBar && !hasHall) { lbl = "[Q] ARCHER"; sub = tr(ui, "90N / 40B", "90F / 40W"); bw = 148; }
+          if (hasHall && !hasBar) { lbl = tr(ui, "[Q] CONSTR.", "[Q] WORKER"); sub = costLabel(ui, stats(Kind::Worker).cost); bw = 152; }
+          else if (hasBar && !hasHall) { lbl = "[Q] ARCHER"; sub = costLabel(ui, stats(Kind::Archer).cost); bw = 148; }
           pbs.push_back({bw, lbl, sub, UIAction::TrainUnit, canAny, 0});
 
           if (hasHall) {
@@ -7953,10 +8468,36 @@ std::vector<UIButton> activeButtons(const World& w, const UIState& ui) {
                            tr(ui, "45 NOURR.", "45 FOOD"),
                            UIAction::TrainScout,
                            w.canAfford(0, stats(Kind::Scout).cost), 0});
+
+            bool hasCompletedBarracks = false;
+            for (int id : w.buildingIds) {
+              if (const Entity* b = w.get(id)) {
+                if (b->alive && b->team == 0 && b->kind == Kind::Barracks &&
+                    b->bld.progress >= 1.f && !b->bld.deconstructing) {
+                  hasCompletedBarracks = true;
+                  break;
+                }
+              }
+            }
+            Cost techCost{200, 0, 150};
+            std::string techSub;
+            if (w.teamTech[0] >= 2) {
+              techSub = tr(ui, "TERMINE", "COMPLETE");
+            } else if (w.teamTechResearching[0]) {
+              techSub = tr(ui, "RECHERCHE...", "RESEARCHING...");
+            } else if (!hasCompletedBarracks) {
+              techSub = tr(ui, "REQUIS: CASERNE", "REQUIRES: BARRACKS");
+            } else {
+              techSub = costLabel(ui, techCost);
+            }
+            pbs.push_back({176, tr(ui, "[G] TECH 2", "[G] TECH 2"), techSub,
+                           UIAction::AdvanceTech2,
+                           w.teamTech[0] < 2 && !w.teamTechResearching[0] &&
+                           hasCompletedBarracks && w.canAfford(0, techCost), 1});
           }
           if (hasBar) {
             pbs.push_back({148, tr(ui, "[E] GUER.", "[E] WARR"),
-                           tr(ui, "100N / 25O", "100F / 25G"),
+                           costLabel(ui, stats(Kind::Warrior).cost),
                            UIAction::TrainWarrior,
                            w.canAfford(0, stats(Kind::Warrior).cost), 0});
           }
@@ -7971,7 +8512,7 @@ std::vector<UIButton> activeButtons(const World& w, const UIState& ui) {
           pbs.push_back({156, tr(ui, "[X] ANNULER", "[X] CANCEL"), tr(ui, "REMB. 100%", "REFUND 100%"), UIAction::CancelBuild, true, 2});
         }
         if (hasDecon) {
-          pbs.push_back({154, tr(ui, "[R] DEMANT.", "[R] DECON"), tr(ui, "REMB. 75%", "REFUND 75%"), UIAction::DeconstructBuild, true, 1});
+          pbs.push_back({154, tr(ui, "[R] DEMANT.", "[R] DECON"), tr(ui, "REMB. 60%", "REFUND 60%"), UIAction::DeconstructBuild, true, 1});
         }
         if (hasSDReady && !hasSDActive) {
           pbs.push_back({116, "CTRL+D", "0% (4S)", UIAction::SelfDestructBuild, true, 2});
@@ -8030,7 +8571,9 @@ void render(SDL_Renderer* r, const World& w, const UIState& ui) {
     if (b.action == UIAction::CancelQueue && b.payload == 0 && ui.sel.size() == 1) {
       if (const Entity* prod = w.get(ui.sel[0])) {
         if (!prod->bld.queue.empty()) {
-          float ratio = std::clamp(prod->bld.trainTimer / stats(prod->bld.queue[0]).time, 0.f, 1.f);
+          float trainTime=stats(prod->bld.queue[0]).time;
+          if(prod->kind==Kind::Barracks&&prod->bld.tier>=2)trainTime*=0.8f;
+          float ratio = std::clamp(prod->bld.trainTimer / trainTime, 0.f, 1.f);
           Draw::rect(r, b.x + 2, b.y + b.h - 4, static_cast<int>((b.w - 4) * ratio), 3, 95, 220, 255);
         }
       }
@@ -8065,6 +8608,8 @@ enum class UIAction {
   PlaceDepot,
   PlaceBarracks,
   PlaceHall,
+  RepairMode,
+  AdvanceTech2,
   TrainUnit,
   TrainScout,
   TrainWarrior,
@@ -8126,6 +8671,7 @@ struct UIState {
   bool placing = false;
   Kind placeKind = Kind::Barracks;
   bool attackMoveMode = false;
+  bool repairMode = false;
   bool dragging = false;
   int dragX = 0, dragY = 0;
   int mx = 0, my = 0;

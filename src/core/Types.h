@@ -105,6 +105,7 @@ struct BuildingState {
   float timeSinceDamaged = 999.f;
   bool repairing = false;
   float repairTimer = 0.f;
+  float repairCostFrac[3] = {0.f, 0.f, 0.f};
   bool deconstructing = false;
   float deconstructProgress = 0.f;  // 0 = intact, 1 = démonté
   int deconstructors = 0;

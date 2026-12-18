@@ -16,9 +16,9 @@ float tagMultiplier(const Stats& attacker, uint32_t targetTags) {
   return 1.f;
 }
 
-float effectiveDamage(const Entity& attacker, const Entity& target, int teamTech) {
-  const Stats as = effectiveStats(attacker, teamTech);
-  const Stats ts = effectiveStats(target, teamTech);
+float effectiveDamage(const Entity& attacker, const Entity& target, int attackerTech, int targetTech) {
+  const Stats as = effectiveStats(attacker, attackerTech);
+  const Stats ts = effectiveStats(target, targetTech);
   float base = as.damage * tagMultiplier(as, ts.tags);
   return std::max(1.f, base - ts.armor);
 }
@@ -261,12 +261,30 @@ void World::updateAttack(Entity& e, float dt) {
     e.move.stuckTimer = 0.f;
     if (e.combat.cooldown <= 0.f) {
       e.combat.cooldown = s.cooldown;
-      hurt(*t, effectiveDamage(e, *t, teamTech[t->team >= 0 && t->team < 2 ? t->team : 0]));
+      hurt(*t, effectiveDamage(e, *t, teamTech[e.team >= 0 && e.team < 2 ? e.team : 0], teamTech[t->team >= 0 && t->team < 2 ? t->team : 0]));
+      if (s.splashRadius > 0.f) {
+        for (int id : unitIds) {
+          Entity* other=get(id);
+          if(!other||other->id==t->id||!other->alive||other->team<0||other->team==e.team)continue;
+          if(dist(other->pos,t->pos)<=s.splashRadius) hurt(*other,effectiveDamage(e,*other,teamTech[e.team],teamTech[other->team])*0.5f);
+        }
+        for (int id : buildingIds) {
+          Entity* other=get(id);
+          if(!other||!other->alive||other->team<0||other->team==e.team)continue;
+          if(reachDist(*t,*other)<=s.splashRadius) hurt(*other,effectiveDamage(e,*other,teamTech[e.team],teamTech[other->team])*0.5f);
+        }
+      }
       if (e.kind == Kind::Scout) {
         addProjectile(e.pos, t->pos, 0.f, 215, 225, 240);
-      } else if (e.kind == Kind::Warrior) {
+      } else if (e.kind == Kind::Warrior || e.kind == Kind::Militia || e.kind == Kind::Pikeman || e.kind == Kind::Hussar) {
         addProjectile(e.pos, t->pos, 0.f, 255, 195, 115);
         emitSfx(SfxType::MeleeHit, e.pos, e.team, true);
+      } else if (e.kind == Kind::Grenadier || e.kind == Kind::Falconet) {
+        addProjectile(e.pos, t->pos, s.splashRadius, 255, e.kind == Kind::Falconet ? 185 : 150, 70);
+        emitSfx(e.kind == Kind::Falconet ? SfxType::HallCannon : SfxType::MeleeHit, e.pos, e.team, true);
+      } else if (e.kind == Kind::Musketeer || e.kind == Kind::Skirmisher || e.kind == Kind::Dragoon) {
+        addProjectile(e.pos, t->pos, 0.f, 240, 230, 175);
+        emitSfx(SfxType::ArrowShot, e.pos, e.team, true);
       } else {
         addProjectile(e.pos, t->pos, 0.f, 240, 230, 175);
         emitSfx(SfxType::ArrowShot, e.pos, e.team, true);
@@ -292,7 +310,7 @@ void World::updateStructureDefense(Entity& e, float dt) {
 
   e.combat.cooldown = s.cooldown;
   Vec2 impact = t->pos;
-  hurt(*t, effectiveDamage(e, *t, teamTech[t->team >= 0 && t->team < 2 ? t->team : 0]));
+  hurt(*t, effectiveDamage(e, *t, teamTech[e.team >= 0 && e.team < 2 ? e.team : 0], teamTech[t->team >= 0 && t->team < 2 ? t->team : 0]));
 
   if (s.splashRadius > 0.f) {
     for (int id : unitIds) {
@@ -300,10 +318,10 @@ void World::updateStructureDefense(Entity& e, float dt) {
       Entity* other = get(id);
       if (!other || !other->alive || other->team < 0 || other->team == e.team) continue;
       if (dist(other->pos, impact) <= s.splashRadius) {
-        hurt(*other, effectiveDamage(e, *other, teamTech[other->team >= 0 && other->team < 2 ? other->team : 0]) * 0.5f);
+        hurt(*other, effectiveDamage(e, *other, teamTech[e.team >= 0 && e.team < 2 ? e.team : 0], teamTech[other->team >= 0 && other->team < 2 ? other->team : 0]) * 0.5f);
       }
     }
   }
   addProjectile(e.pos, impact, s.splashRadius, 255, 185, 60);
-  emitSfx(SfxType::HallCannon, e.pos, e.team, true);
+  emitSfx(e.kind == Kind::Hall ? SfxType::HallCannon : SfxType::TowerShot, e.pos, e.team, true);
 }

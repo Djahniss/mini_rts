@@ -1,0 +1,4326 @@
+
+==================== C:\Users\Djahnis\Downloads\mini_rts\src\sim\Map.cpp ====================
+#include "sim/Game.h"
+
+#include <algorithm>
+#include <cmath>
+
+using namespace Balance;
+
+namespace {
+
+float distToSegment(Vec2 p, Vec2 a, Vec2 b) {
+  Vec2 ab = b - a;
+  float ab2 = ab.x * ab.x + ab.y * ab.y;
+  if (ab2 < 0.0001f) return dist(p, a);
+  float t = ((p.x - a.x) * ab.x + (p.y - a.y) * ab.y) / ab2;
+  t = std::clamp(t, 0.f, 1.f);
+  return dist(p, a + ab * t);
+}
+
+}  // namespace
+
+bool World::inMap(int x, int y) const {
+  return x >= 0 && y >= 0 && x < MAP_W && y < MAP_H;
+}
+
+bool World::isBlocked(int x, int y) const {
+  return !inMap(x, y) || blocked[y * MAP_W + x] != 0;
+}
+
+void World::stamp(const Entity& e, bool on) {
+  int n = stats(e.kind).tiles;
+  bool blocksWalk = isBlockingStructure(e);
+  for (int y = 0; y < n; y++) {
+    for (int x = 0; x < n; x++) {
+      int i = (e.bld.ty + y) * MAP_W + e.bld.tx + x;
+      occupied[i] = on ? 1 : terrain[i];
+      if (blocksWalk) blocked[i] = on ? 1 : terrain[i];
+    }
+  }
+}
+
+Entity& World::addStructure(Kind k, int team, int tx, int ty, bool complete) {
+  int n = stats(k).tiles;
+  Entity& e = add(k, team, {(tx + n * 0.5f) * TILE, (ty + n * 0.5f) * TILE});
+  e.bld.tx = tx;
+  e.bld.ty = ty;
+  if (k == Kind::Farm) {
+    e.bld.farmSlots.assign(MAX_FARMERS, -1);
+  }
+  e.bld.built = complete;
+  if (!complete) {
+    e.bld.progress = 0.f;
+    e.hp = stats(k).hp * 0.1f;
+  } else {
+    e.bld.progress = 1.f;
+    e.bld.timeSinceDamaged = 999.f;
+  }
+  stamp(e, true);
+  return e;
+}
+
+void World::init() {
+  terrain.assign(MAP_W * MAP_H, 0);
+  visible.assign(MAP_W * MAP_H, 0);
+  explored.assign(MAP_W * MAP_H, 0);
+  const Vec2 baseP{6.5f, 6.5f};
+  const Vec2 baseA{57.5f, 57.5f};
+
+  const int mines[][2] = {{13, 4},  {4, 13},  {49, 58}, {58, 49}, {31, 31},
+                          {18, 42}, {44, 20}, {30, 10}, {12, 30}, {50, 38}};
+
+  // 1) Affleurements rocheux
+  for (int i = 0; i < 12; i++) {
+    int cx = rng() % MAP_W;
+    int cy = rng() % MAP_H;
+    int r = 1 + rng() % 2;
+    Vec2 c{static_cast<float>(cx), static_cast<float>(cy)};
+    if (dist(c, baseP) < 13 + r || dist(c, baseA) < 13 + r) continue;
+    bool nearMine = false;
+    for (const auto& m : mines) {
+      if (dist(c, {m[0] + 1.f, m[1] + 1.f}) < 4.5f + r) { nearMine = true; break; }
+    }
+    if (nearMine) continue;
+    for (int y = cy - r; y <= cy + r; y++) {
+      for (int x = cx - r; x <= cx + r; x++) {
+        if (inMap(x, y) && (x - cx) * (x - cx) + (y - cy) * (y - cy) <= r * r) {
+          terrain[y * MAP_W + x] = 1;
+        }
+      }
+    }
+  }
+
+  // 2) Forêts générées par automate cellulaire
+  std::vector<uint8_t> forest(MAP_W * MAP_H, 0);
+  for (int i = 0; i < MAP_W * MAP_H; i++) {
+    forest[i] = (rng() % 100) < 49 ? 1 : 0;
+  }
+  for (int pass = 0; pass < 4; pass++) {
+    std::vector<uint8_t> next(MAP_W * MAP_H, 0);
+    for (int y = 0; y < MAP_H; y++) {
+      for (int x = 0; x < MAP_W; x++) {
+        int neighbors = 0;
+        for (int dy = -1; dy <= 1; dy++) {
+          for (int dx = -1; dx <= 1; dx++) {
+            int nx = x + dx, ny = y + dy;
+            if (!inMap(nx, ny) || forest[ny * MAP_W + nx]) neighbors++;
+          }
+        }
+        next[y * MAP_W + x] = (neighbors >= 5) ? 1 : 0;
+      }
+    }
+    forest.swap(next);
+  }
+
+  // Bosquets garantis près de chaque QG
+  auto ensureWoodline = [&](Vec2 base, Vec2 dir) {
+    Vec2 center = base + dir * 6.8f;
+    for (int y = 0; y < MAP_H; y++) {
+      for (int x = 0; x < MAP_W; x++) {
+        if (dist({x + 0.5f, y + 0.5f}, center) <= 3.0f) {
+          forest[y * MAP_W + x] = 1;
+          terrain[y * MAP_W + x] = 0;
+        }
+      }
+    }
+  };
+  ensureWoodline(baseP, {0.20f, 0.98f});
+  ensureWoodline(baseP, {0.98f, 0.20f});
+  ensureWoodline(baseA, {-0.20f, -0.98f});
+  ensureWoodline(baseA, {-0.98f, -0.20f});
+
+  // 3) Dégager bases, mines et 3 couloirs praticables
+  for (int y = 0; y < MAP_H; y++) {
+    for (int x = 0; x < MAP_W; x++) {
+      Vec2 p{x + 0.5f, y + 0.5f};
+      bool clear = dist(p, baseP) < 5.8f || dist(p, baseA) < 5.8f;
+
+      if (!clear) {
+        for (const auto& m : mines) {
+          if (dist(p, {m[0] + 1.f, m[1] + 1.f}) < 3.2f) {
+            clear = true;
+            break;
+          }
+        }
+      }
+
+      if (!clear) {
+        float dCenter = distToSegment(p, baseP, baseA);
+        float dNorth = std::min(distToSegment(p, baseP, {34.f, 11.f}),
+                                distToSegment(p, {34.f, 11.f}, baseA));
+        float dSouth = std::min(distToSegment(p, baseP, {11.f, 34.f}),
+                                distToSegment(p, {11.f, 34.f}, baseA));
+        if (dCenter < 2.4f || dNorth < 2.2f || dSouth < 2.2f) clear = true;
+      }
+
+      if (clear) {
+        forest[y * MAP_W + x] = 0;
+        terrain[y * MAP_W + x] = 0;
+      }
+    }
+  }
+
+  blocked = terrain;
+  occupied = terrain;
+
+  // 4) Poser mines, QG et arbres
+  for (const auto& m : mines) {
+    addStructure(Kind::Mine, -1, m[0], m[1], true).bld.resAmount = MINE_GOLD;
+  }
+
+  Entity& hp = addStructure(Kind::Hall, 0, 5, 5, true);
+  Entity& ha = addStructure(Kind::Hall, 1, 56, 56, true);
+
+  for (int y = 0; y < MAP_H; y++) {
+    for (int x = 0; x < MAP_W; x++) {
+      if (forest[y * MAP_W + x] && !occupied[y * MAP_W + x]) {
+        addStructure(Kind::Tree, -1, x, y, true).bld.resAmount = TREE_WOOD;
+      }
+    }
+  }
+
+  for (int i = 0; i < 4; i++) {
+    spawnWorker(hp);
+    spawnWorker(ha);
+  }
+
+  updateFog();
+}
+
+bool World::canPlace(Kind k, int tx, int ty, int team) const {
+  int n = stats(k).tiles;
+  for (int y = ty; y < ty + n; y++) {
+    for (int x = tx; x < tx + n; x++) {
+      if (!inMap(x, y) || occupied[y * MAP_W + x] != 0) return false;
+      if (team == 0 && !explored[y * MAP_W + x]) return false;
+    }
+  }
+  return true;
+}
+
+Entity* World::tryPlace(int team, Kind k, int tx, int ty) {
+  const Cost& c = stats(k).cost;
+  if (!canAfford(team, c) || !canPlace(k, tx, ty, team)) return nullptr;
+  spend(team, c);
+  return &addStructure(k, team, tx, ty, false);
+}
+
+void World::updateFog() {
+  std::fill(visible.begin(), visible.end(), 0);
+  auto reveal = [&](const std::vector<int>& ids) {
+    for (int id : ids) {
+      const Entity* e = get(id);
+      if (!e || !e->alive || e->team != 0) continue;
+      float r = effectiveStats(*e, teamTech[0]).sight;
+      int cx = tileOf(e->pos.x);
+      int cy = tileOf(e->pos.y);
+      int ri = static_cast<int>(std::ceil(r));
+      for (int dy = -ri; dy <= ri; dy++) {
+        for (int dx = -ri; dx <= ri; dx++) {
+          int x = cx + dx;
+          int y = cy + dy;
+          if (!inMap(x, y) || dx * dx + dy * dy > r * r) continue;
+          visible[y * MAP_W + x] = 1;
+          explored[y * MAP_W + x] = 1;
+        }
+      }
+    }
+  };
+  reveal(unitIds);
+  reveal(buildingIds);
+  reveal(farmIds);
+}
+
+bool World::seen(const Entity& e) const {
+  if (e.team == 0) return true;
+  int i = std::clamp(tileOf(e.pos.y), 0, MAP_H - 1) * MAP_W +
+          std::clamp(tileOf(e.pos.x), 0, MAP_W - 1);
+  return isStructure(e) ? explored[i] != 0 : visible[i] != 0;
+}
+
+==================== C:\Users\Djahnis\Downloads\mini_rts\src\sim\Pathfinding.cpp ====================
+#include "sim/Game.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <queue>
+#include <vector>
+
+using namespace Balance;
+
+namespace {
+
+struct AStarScratch {
+  std::vector<float> g;
+  std::vector<int> parent;
+  std::vector<uint32_t> seenGen;
+  std::vector<uint32_t> closedGen;
+  uint32_t stamp = 1;
+
+  void prepare(size_t n) {
+    if (g.size() != n) {
+      g.assign(n, 0.f);
+      parent.assign(n, -1);
+      seenGen.assign(n, 0);
+      closedGen.assign(n, 0);
+      stamp = 1;
+    } else {
+      stamp++;
+      if (stamp == 0) {
+        std::fill(seenGen.begin(), seenGen.end(), 0);
+        std::fill(closedGen.begin(), closedGen.end(), 0);
+        stamp = 1;
+      }
+    }
+  }
+};
+
+std::vector<Vec2> smoothPath(const World& w, Vec2 startPos, const std::vector<Vec2>& raw,
+                             float clearance) {
+  if (raw.size() <= 1) return raw;
+
+  std::vector<Vec2> out;
+  out.reserve(raw.size());
+  Vec2 cur = startPos;
+  size_t idx = 0;
+
+  while (idx < raw.size()) {
+    size_t best = idx;
+    for (size_t j = raw.size() - 1; j > idx; j--) {
+      if (w.hasClearLine(cur, raw[j], clearance)) {
+        best = j;
+        break;
+      }
+    }
+    out.push_back(raw[best]);
+    cur = raw[best];
+    idx = best + 1;
+  }
+  return out;
+}
+
+}  // namespace
+
+bool World::nearestFree(int cx, int cy, Vec2 from, int& ox, int& oy, int maxR) const {
+  for (int r = 0; r <= maxR; r++) {
+    float best = 1e9f;
+    bool found = false;
+    int bx = 0, by = 0;
+    for (int y = cy - r; y <= cy + r; y++) {
+      for (int x = cx - r; x <= cx + r; x++) {
+        if (std::max(std::abs(x - cx), std::abs(y - cy)) != r || isBlocked(x, y)) continue;
+        float d = dist(from, tileCenter(x, y));
+        if (d < best) {
+          best = d;
+          bx = x;
+          by = y;
+          found = true;
+        }
+      }
+    }
+    if (found) {
+      ox = bx;
+      oy = by;
+      return true;
+    }
+  }
+  return false;
+}
+
+bool World::nearestFreeAround(const Entity& t, Vec2 from, Vec2& out, int maxR) const {
+  int n = stats(t.kind).tiles;
+  for (int r = 1; r <= maxR; r++) {
+    float best = 1e9f;
+    bool found = false;
+    for (int y = t.bld.ty - r; y < t.bld.ty + n + r; y++) {
+      for (int x = t.bld.tx - r; x < t.bld.tx + n + r; x++) {
+        bool inner = x >= t.bld.tx - r + 1 && x < t.bld.tx + n + r - 1 &&
+                     y >= t.bld.ty - r + 1 && y < t.bld.ty + n + r - 1;
+        if (inner || isBlocked(x, y)) continue;
+        float d = dist(from, tileCenter(x, y));
+        if (d < best) {
+          best = d;
+          out = tileCenter(x, y);
+          found = true;
+        }
+      }
+    }
+    if (found) return true;
+  }
+  return false;
+}
+
+bool World::hasClearLine(Vec2 a, Vec2 b, float clearance) const {
+  Vec2 d = b - a;
+  float total = len(d);
+  if (total < 0.001f) return !isCircleBlocked(a, clearance);
+
+  constexpr float STEP = 4.0f;
+  int steps = std::max(1, static_cast<int>(std::ceil(total / STEP)));
+  for (int i = 0; i <= steps; i++) {
+    float t = static_cast<float>(i) / static_cast<float>(steps);
+    Vec2 p = a + d * t;
+    if (isCircleBlocked(p, clearance)) return false;
+  }
+  return true;
+}
+
+std::vector<Vec2> World::findPathEx(Vec2 from, Vec2 to, bool allowPartial, bool* outReached) const {
+  if (outReached) *outReached = false;
+
+  int sx = std::clamp(tileOf(from.x), 0, MAP_W - 1);
+  int sy = std::clamp(tileOf(from.y), 0, MAP_H - 1);
+  int gx = std::clamp(tileOf(to.x), 0, MAP_W - 1);
+  int gy = std::clamp(tileOf(to.y), 0, MAP_H - 1);
+
+  if (isBlocked(sx, sy) && !nearestFree(sx, sy, from, sx, sy)) return {};
+  bool exactGoal = !isBlocked(gx, gy);
+  if (!exactGoal && !nearestFree(gx, gy, from, gx, gy)) return {};
+
+  const float clearance = MAX_UNIT_RADIUS + WALL_CLEARANCE_PAD;
+
+  // Déplacement intra-tuile (ex. rejoindre un emplacement de ferme)
+  if (sx == gx && sy == gy) {
+    Vec2 targetPt = exactGoal ? to : tileCenter(gx, gy);
+    if (outReached) *outReached = exactGoal;
+    if (dist(from, targetPt) > 1.f) return {targetPt};
+    return {};
+  }
+
+  // Raccourci direct en ligne dégagée
+  if (exactGoal && hasClearLine(from, to, clearance)) {
+    if (outReached) *outReached = true;
+    return {to};
+  }
+
+  static thread_local AStarScratch sc;
+  sc.prepare(static_cast<size_t>(MAP_W * MAP_H));
+
+  struct Node {
+    float f;
+    int i;
+  };
+  auto cmp = [](const Node& a, const Node& b) { return a.f > b.f; };
+  std::priority_queue<Node, std::vector<Node>, decltype(cmp)> open(cmp);
+
+  auto heur = [&](int x, int y) {
+    float dx = static_cast<float>(std::abs(x - gx));
+    float dy = static_cast<float>(std::abs(y - gy));
+    constexpr float SQRT2 = 1.41421356f;
+    return ((dx + dy) + (SQRT2 - 2.f) * std::min(dx, dy)) * 1.001f;
+  };
+
+  int start = sy * MAP_W + sx;
+  int goal = gy * MAP_W + gx;
+  sc.seenGen[start] = sc.stamp;
+  sc.g[start] = 0.f;
+  sc.parent[start] = -1;
+  open.push({heur(sx, sy), start});
+
+  int bestNode = start;
+  float bestH = heur(sx, sy);
+
+  constexpr float DIAG_COST = 1.41421356f;
+  while (!open.empty()) {
+    int cur = open.top().i;
+    open.pop();
+    if (sc.closedGen[cur] == sc.stamp) continue;
+    sc.closedGen[cur] = sc.stamp;
+
+    int cx = cur % MAP_W;
+    int cy = cur / MAP_W;
+    float ch = heur(cx, cy);
+    if (ch < bestH) {
+      bestH = ch;
+      bestNode = cur;
+    }
+
+    if (cur == goal) break;
+
+    for (int dy = -1; dy <= 1; dy++) {
+      for (int dx = -1; dx <= 1; dx++) {
+        if (!dx && !dy) continue;
+        int nx = cx + dx;
+        int ny = cy + dy;
+        if (isBlocked(nx, ny)) continue;
+        if (dx && dy && (isBlocked(cx + dx, cy) || isBlocked(cx, cy + dy))) continue;
+        int ni = ny * MAP_W + nx;
+        if (sc.closedGen[ni] == sc.stamp) continue;
+
+        float ng = sc.g[cur] + ((dx && dy) ? DIAG_COST : 1.f);
+        if (sc.seenGen[ni] != sc.stamp || ng < sc.g[ni]) {
+          sc.seenGen[ni] = sc.stamp;
+          sc.g[ni] = ng;
+          sc.parent[ni] = cur;
+          open.push({ng + heur(nx, ny), ni});
+        }
+      }
+    }
+  }
+
+  bool reachedGoal = (sc.closedGen[goal] == sc.stamp);
+  if (outReached) *outReached = reachedGoal && exactGoal;
+
+  int endNode = reachedGoal ? goal : (allowPartial ? bestNode : -1);
+  if (endNode < 0 || endNode == start) return {};
+
+  std::vector<Vec2> raw;
+  for (int c = endNode; c != start; c = sc.parent[c]) {
+    raw.push_back(tileCenter(c % MAP_W, c / MAP_W));
+  }
+  std::reverse(raw.begin(), raw.end());
+  if (reachedGoal && exactGoal && !raw.empty()) raw.back() = to;
+
+  return smoothPath(*this, from, raw, clearance);
+}
+
+std::vector<Vec2> World::findPath(Vec2 from, Vec2 to) const {
+  return findPathEx(from, to, false, nullptr);
+}
+
+==================== C:\Users\Djahnis\Downloads\mini_rts\src\ui\Audio.cpp ====================
+#include "ui/Audio.h"
+#include "core/Balance.h"
+#include "sim/Game.h"
+
+#include <SDL.h>
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <vector>
+
+namespace {
+
+constexpr int SAMPLE_RATE = 44100;
+constexpr float SR = static_cast<float>(SAMPLE_RATE);
+constexpr float TWO_PI = 6.2831853f;
+constexpr float HALF_PI = 1.5707963f;
+constexpr size_t MAX_VOICES = 24;
+constexpr size_t SFX_COUNT = static_cast<size_t>(SfxType::Count);
+
+struct Voice {
+  size_t sfx = 0;
+  float pos = 0.f;
+  float rate = 1.f;
+  float gain = 1.f;
+  float pan = 0.f;
+  bool worldSpace = false;
+};
+
+struct AudioEngine {
+  SDL_AudioDeviceID device = 0;
+  bool ready = false;
+  bool muted = false;
+  bool paused = false;
+  float masterVolume = 0.65f;
+  uint32_t rng = 0xA53C9E21u;
+
+  std::array<std::vector<float>, SFX_COUNT> banks;
+  std::array<uint32_t, SFX_COUNT> lastPlay{};
+  std::array<bool, SFX_COUNT> hasPlayed{};
+  std::vector<Voice> voices;
+};
+
+AudioEngine g;
+
+float nextNoise(uint32_t& state) {
+  state ^= state << 13;
+  state ^= state >> 17;
+  state ^= state << 5;
+  return static_cast<float>(state & 0xFFFFu) / 32767.5f - 1.f;
+}
+
+float randRange(float lo, float hi) {
+  float t = (nextNoise(g.rng) + 1.f) * 0.5f;
+  return lo + (hi - lo) * t;
+}
+
+float waveSine(float phase) { return std::sin(TWO_PI * phase); }
+
+float waveTri(float phase) {
+  float f = phase - std::floor(phase);
+  return 4.f * std::abs(f - 0.5f) - 1.f;
+}
+
+float waveSaw(float phase) {
+  float f = phase - std::floor(phase);
+  return 2.f * f - 1.f;
+}
+
+struct OnePoleLP {
+  float y = 0.f;
+  float process(float x, float cutoffHz) {
+    float a = std::clamp(TWO_PI * cutoffHz / SR, 0.f, 1.f);
+    y += a * (x - y);
+    return y;
+  }
+};
+
+struct OnePoleHP {
+  float lp = 0.f;
+  float process(float x, float cutoffHz) {
+    float a = std::clamp(TWO_PI * cutoffHz / SR, 0.f, 1.f);
+    lp += a * (x - lp);
+    return x - lp;
+  }
+};
+
+std::vector<float> makeBuf(float durationSec) {
+  size_t n = std::max<size_t>(1, static_cast<size_t>(durationSec * SR));
+  return std::vector<float>(n, 0.f);
+}
+
+void fadeEdges(std::vector<float>& buf, float attackMs = 2.f, float releaseMs = 6.f) {
+  size_t att = std::min(buf.size(), static_cast<size_t>(attackMs * 0.001f * SR));
+  size_t rel = std::min(buf.size(), static_cast<size_t>(releaseMs * 0.001f * SR));
+  for (size_t i = 0; i < att; i++) {
+    buf[i] *= static_cast<float>(i) / static_cast<float>(att);
+  }
+  for (size_t i = 0; i < rel; i++) {
+    size_t idx = buf.size() - 1 - i;
+    buf[idx] *= static_cast<float>(i) / static_cast<float>(rel);
+  }
+}
+
+void addTone(std::vector<float>& buf, float startSec, float durSec,
+             float f0, float f1, float amp, int waveType, float decay = 5.5f, float lpHz = 0.f) {
+  size_t start = static_cast<size_t>(startSec * SR);
+  size_t count = static_cast<size_t>(durSec * SR);
+  float phase = 0.f;
+  OnePoleLP lp;
+  for (size_t i = 0; i < count && start + i < buf.size(); i++) {
+    float t = static_cast<float>(i) / static_cast<float>(count);
+    float freq = f0 + (f1 - f0) * t;
+    phase += freq / SR;
+    float s = 0.f;
+    if (waveType == 0) s = waveSine(phase);
+    else if (waveType == 1) s = waveTri(phase);
+    else s = waveSaw(phase);
+    if (lpHz > 0.f) s = lp.process(s, lpHz);
+    float env = std::min(1.f, t * 40.f) * std::exp(-t * decay);
+    buf[start + i] += s * env * amp;
+  }
+}
+
+void addNoise(std::vector<float>& buf, float startSec, float durSec,
+              float amp, float decay, float lpHz, float hpHz, uint32_t seed) {
+  size_t start = static_cast<size_t>(startSec * SR);
+  size_t count = static_cast<size_t>(durSec * SR);
+  OnePoleLP lp;
+  OnePoleHP hp;
+  for (size_t i = 0; i < count && start + i < buf.size(); i++) {
+    float t = static_cast<float>(i) / static_cast<float>(count);
+    float s = nextNoise(seed);
+    if (hpHz > 0.f) s = hp.process(s, hpHz);
+    if (lpHz > 0.f) s = lp.process(s, lpHz);
+    float env = std::min(1.f, t * 50.f) * std::exp(-t * decay);
+    buf[start + i] += s * env * amp;
+  }
+}
+
+void bakeAll() {
+  auto slot = [](SfxType t) -> std::vector<float>& {
+    return g.banks[static_cast<size_t>(t)];
+  };
+
+  // UI & Sélection
+  {
+    auto& b = slot(SfxType::UIButton);
+    b = makeBuf(0.042f);
+    addTone(b, 0.f, 0.042f, 700.f, 470.f, 0.28f, 0, 9.f);
+    fadeEdges(b, 1.5f, 5.f);
+  }
+  {
+    auto& b = slot(SfxType::Select);
+    b = makeBuf(0.052f);
+    addTone(b, 0.f, 0.050f, 820.f, 540.f, 0.26f, 0, 8.f);
+    addNoise(b, 0.f, 0.015f, 0.08f, 12.f, 3500.f, 1200.f, 11u);
+    fadeEdges(b, 1.f, 5.f);
+  }
+  {
+    auto& b = slot(SfxType::PauseToggle);
+    b = makeBuf(0.065f);
+    addTone(b, 0.f, 0.065f, 520.f, 370.f, 0.24f, 0, 7.f);
+    fadeEdges(b, 2.f, 8.f);
+  }
+  {
+    auto& b = slot(SfxType::GroupAssign);
+    b = makeBuf(0.11f);
+    addTone(b, 0.f,   0.055f, 520.f, 580.f, 0.25f, 1, 6.f);
+    addTone(b, 0.045f, 0.065f, 740.f, 780.f, 0.28f, 0, 6.f);
+    fadeEdges(b);
+  }
+  {
+    auto& b = slot(SfxType::GroupClear);
+    b = makeBuf(0.09f);
+    addTone(b, 0.f, 0.085f, 480.f, 250.f, 0.26f, 1, 7.f);
+    fadeEdges(b);
+  }
+  {
+    auto& b = slot(SfxType::IdleWorker);
+    b = makeBuf(0.16f);
+    addTone(b, 0.f, 0.15f, 880.f, 1046.f, 0.24f, 0, 6.5f);
+    addTone(b, 0.02f, 0.13f, 1320.f, 1320.f, 0.10f, 0, 8.f);
+    fadeEdges(b);
+  }
+  {
+    auto& b = slot(SfxType::Error);
+    b = makeBuf(0.18f);
+    addTone(b, 0.f,    0.07f, 195.f, 175.f, 0.34f, 1, 5.f, 900.f);
+    addTone(b, 0.085f, 0.09f, 150.f, 132.f, 0.36f, 1, 5.f, 850.f);
+    fadeEdges(b, 2.f, 10.f);
+  }
+
+  // Ordres
+  {
+    auto& b = slot(SfxType::OrderMove);
+    b = makeBuf(0.09f);
+    addTone(b, 0.f,    0.05f, 420.f, 520.f, 0.22f, 0, 7.f);
+    addTone(b, 0.032f, 0.055f, 560.f, 600.f, 0.18f, 1, 8.f);
+    fadeEdges(b);
+  }
+  {
+    auto& b = slot(SfxType::OrderAttackMove);
+    b = makeBuf(0.12f);
+    addTone(b, 0.f,    0.055f, 340.f, 250.f, 0.28f, 1, 6.f, 1600.f);
+    addTone(b, 0.048f, 0.068f, 290.f, 185.f, 0.26f, 2, 7.f, 1100.f);
+    fadeEdges(b);
+  }
+  {
+    auto& b = slot(SfxType::OrderAttack);
+    b = makeBuf(0.095f);
+    addTone(b, 0.f, 0.09f, 300.f, 150.f, 0.30f, 1, 7.f, 1400.f);
+    addNoise(b, 0.f, 0.035f, 0.14f, 10.f, 2600.f, 700.f, 29u);
+    fadeEdges(b);
+  }
+  {
+    auto& b = slot(SfxType::OrderGather);
+    b = makeBuf(0.085f);
+    addTone(b, 0.f, 0.08f, 360.f, 490.f, 0.23f, 1, 7.5f, 1800.f);
+    fadeEdges(b);
+  }
+  {
+    auto& b = slot(SfxType::OrderBuild);
+    b = makeBuf(0.08f);
+    addTone(b, 0.f, 0.065f, 620.f, 270.f, 0.25f, 1, 8.5f, 1800.f);
+    addNoise(b, 0.f, 0.025f, 0.16f, 12.f, 2200.f, 500.f, 43u);
+    fadeEdges(b);
+  }
+  {
+    auto& b = slot(SfxType::OrderRally);
+    b = makeBuf(0.13f);
+    addTone(b, 0.f,    0.07f, 659.f, 659.f, 0.20f, 0, 6.f);
+    addTone(b, 0.045f, 0.08f, 880.f, 920.f, 0.22f, 0, 6.f);
+    fadeEdges(b);
+  }
+
+  // Économie & Production
+  {
+    auto& b = slot(SfxType::PlaceBuilding);
+    b = makeBuf(0.14f);
+    addTone(b, 0.f, 0.12f, 180.f, 68.f, 0.42f, 0, 7.f);
+    addNoise(b, 0.f, 0.07f, 0.26f, 9.f, 950.f, 0.f, 71u);
+    fadeEdges(b, 1.5f, 12.f);
+  }
+  {
+    auto& b = slot(SfxType::BuildComplete);
+    b = makeBuf(0.36f);
+    addTone(b, 0.f,    0.16f, 523.f, 523.f, 0.22f, 1, 4.5f, 2200.f);
+    addTone(b, 0.075f, 0.18f, 659.f, 659.f, 0.22f, 1, 4.5f, 2400.f);
+    addTone(b, 0.15f,  0.21f, 784.f, 784.f, 0.26f, 0, 4.0f);
+    fadeEdges(b, 2.f, 18.f);
+  }
+  {
+    auto& b = slot(SfxType::TrainStart);
+    b = makeBuf(0.09f);
+    addTone(b, 0.f, 0.085f, 410.f, 650.f, 0.25f, 0, 6.5f);
+    fadeEdges(b);
+  }
+  {
+    auto& b = slot(SfxType::TrainCancel);
+    b = makeBuf(0.10f);
+    addTone(b, 0.f, 0.095f, 580.f, 330.f, 0.25f, 0, 6.5f);
+    fadeEdges(b);
+  }
+  {
+    auto& b = slot(SfxType::UnitReadyWorker);
+    b = makeBuf(0.26f);
+    addTone(b, 0.f,    0.13f, 659.f, 659.f, 0.22f, 0, 5.5f);
+    addTone(b, 0.085f, 0.17f, 988.f, 988.f, 0.20f, 0, 5.5f);
+    fadeEdges(b, 2.f, 14.f);
+  }
+  {
+    auto& b = slot(SfxType::UnitReadyArcher);
+    b = makeBuf(0.28f);
+    addTone(b, 0.f,    0.13f, 587.f, 587.f, 0.20f, 2, 5.0f, 1500.f);
+    addTone(b, 0.09f,  0.19f, 880.f, 880.f, 0.22f, 1, 4.5f, 1900.f);
+    fadeEdges(b, 2.f, 16.f);
+  }
+  {
+    auto& b = slot(SfxType::UnitReadyScout);
+    b = makeBuf(0.24f);
+    addTone(b, 0.f,    0.09f, 523.f, 659.f, 0.22f, 1, 6.0f, 2000.f);
+    addTone(b, 0.065f, 0.14f, 784.f, 1046.f, 0.24f, 0, 5.5f);
+    fadeEdges(b, 2.f, 14.f);
+  }
+  {
+    auto& b = slot(SfxType::UnitReadyWarrior);
+    b = makeBuf(0.30f);
+    addTone(b, 0.f,    0.15f, 220.f, 220.f, 0.28f, 2, 4.2f, 950.f);
+    addTone(b, 0.09f,  0.21f, 330.f, 330.f, 0.28f, 1, 3.8f, 1200.f);
+    addNoise(b, 0.f,   0.04f, 0.12f, 14.f, 2800.f, 900.f, 157u);
+    fadeEdges(b, 2.f, 18.f);
+  }
+  {
+    auto& b=slot(SfxType::UnitReadyMilitia); b=makeBuf(0.25f);addTone(b,0.f,0.16f,330.f,330.f,0.20f,1,5.f);fadeEdges(b,2.f,16.f);
+  }
+  {
+    auto& b=slot(SfxType::UpgradeStart); b=makeBuf(0.45f);addTone(b,0.f,0.22f,440.f,660.f,0.25f,0,5.f);addTone(b,0.18f,0.27f,660.f,880.f,0.22f,1,4.f);fadeEdges(b,3.f,20.f);
+  }
+  {
+    auto& b=slot(SfxType::TechComplete); b=makeBuf(0.55f);addTone(b,0.f,0.18f,523.f,523.f,0.30f,0,5.f);addTone(b,0.16f,0.20f,659.f,659.f,0.28f,1,5.f);addTone(b,0.32f,0.23f,784.f,784.f,0.26f,0,5.f);fadeEdges(b,3.f,25.f);
+  }
+  {
+    auto& b = slot(SfxType::GatherTick);
+    b = makeBuf(0.06f);
+    addTone(b, 0.f, 0.045f, 240.f, 115.f, 0.24f, 0, 10.f);
+    addNoise(b, 0.f, 0.035f, 0.18f, 14.f, 1600.f, 300.f, 97u);
+    fadeEdges(b, 1.f, 6.f);
+  }
+
+  // Combat & Alertes
+  {
+    auto& b = slot(SfxType::ArrowShot);
+    b = makeBuf(0.09f);
+    addTone(b, 0.f, 0.06f, 310.f, 125.f, 0.26f, 1, 9.f, 1900.f);
+    addNoise(b, 0.f, 0.065f, 0.20f, 10.f, 3200.f, 1100.f, 131u);
+    fadeEdges(b, 1.f, 8.f);
+  }
+  {
+    auto& b = slot(SfxType::MeleeHit);
+    b = makeBuf(0.085f);
+    addTone(b, 0.f, 0.055f, 520.f, 160.f, 0.24f, 2, 11.f, 1600.f);
+    addNoise(b, 0.f, 0.05f, 0.26f, 12.f, 3800.f, 1200.f, 149u);
+    fadeEdges(b, 1.f, 8.f);
+  }
+  {
+    auto& b = slot(SfxType::HallCannon);
+    b = makeBuf(0.34f);
+    addTone(b, 0.f, 0.26f, 155.f, 36.f, 0.56f, 0, 5.2f);
+    addNoise(b, 0.f, 0.30f, 0.42f, 6.2f, 680.f, 0.f, 179u);
+    addNoise(b, 0.f, 0.05f, 0.24f, 11.f, 2200.f, 400.f, 211u);
+    fadeEdges(b, 1.5f, 25.f);
+  }
+  {
+    auto& b=slot(SfxType::TowerShot); b=makeBuf(0.18f);addTone(b,0.f,0.11f,280.f,90.f,0.32f,1,8.f);addNoise(b,0.f,0.12f,0.20f,10.f,1800.f,500.f,187u);fadeEdges(b,1.f,12.f);
+  }
+  {
+    auto& b = slot(SfxType::UnderAttack);
+    b = makeBuf(0.46f);
+    addTone(b, 0.f,    0.20f, 523.f, 500.f, 0.28f, 1, 3.5f, 1500.f);
+    addTone(b, 0.19f,  0.25f, 415.f, 392.f, 0.30f, 1, 3.2f, 1400.f);
+    fadeEdges(b, 3.f, 24.f);
+  }
+
+  // Fin de partie
+  {
+    auto& b = slot(SfxType::Victory);
+    b = makeBuf(0.78f);
+    addTone(b, 0.00f, 0.20f, 523.f, 523.f, 0.24f, 1, 3.5f, 2300.f);
+    addTone(b, 0.12f, 0.22f, 659.f, 659.f, 0.24f, 1, 3.5f, 2400.f);
+    addTone(b, 0.24f, 0.24f, 784.f, 784.f, 0.25f, 1, 3.2f, 2600.f);
+    addTone(b, 0.36f, 0.42f, 1046.f, 1046.f, 0.28f, 0, 2.8f);
+    addTone(b, 0.36f, 0.42f, 523.f, 523.f, 0.16f, 1, 2.8f, 1600.f);
+    fadeEdges(b, 3.f, 45.f);
+  }
+  {
+    auto& b = slot(SfxType::Defeat);
+    b = makeBuf(0.80f);
+    addTone(b, 0.00f, 0.22f, 311.f, 304.f, 0.26f, 1, 3.0f, 1300.f);
+    addTone(b, 0.18f, 0.22f, 294.f, 286.f, 0.26f, 1, 3.0f, 1200.f);
+    addTone(b, 0.36f, 0.22f, 262.f, 252.f, 0.26f, 1, 3.0f, 1100.f);
+    addTone(b, 0.50f, 0.30f, 196.f, 185.f, 0.30f, 1, 2.5f, 900.f);
+    fadeEdges(b, 3.f, 45.f);
+  }
+}
+
+uint32_t cooldownMsFor(SfxType t) {
+  switch (t) {
+    case SfxType::Select:          return 45u;
+    case SfxType::OrderMove:
+    case SfxType::OrderAttackMove:
+    case SfxType::OrderAttack:
+    case SfxType::OrderGather:
+    case SfxType::OrderBuild:
+    case SfxType::OrderRally:      return 55u;
+    case SfxType::Error:           return 180u;
+    case SfxType::ArrowShot:
+    case SfxType::MeleeHit:        return 65u;
+    case SfxType::HallCannon:      return 140u;
+    case SfxType::GatherTick:      return 240u;
+    case SfxType::UnderAttack:     return 7000u;
+    case SfxType::BuildComplete:
+    case SfxType::UnitReadyWorker:
+    case SfxType::UnitReadyArcher:
+    case SfxType::UnitReadyScout:
+    case SfxType::UnitReadyWarrior: return 180u;
+    default:                       return 35u;
+  }
+}
+
+float pitchJitterFor(SfxType t) {
+  switch (t) {
+    case SfxType::ArrowShot:
+    case SfxType::MeleeHit:
+    case SfxType::HallCannon:
+    case SfxType::GatherTick:
+      return randRange(0.95f, 1.05f);
+    case SfxType::Select:
+    case SfxType::OrderMove:
+    case SfxType::OrderAttackMove:
+    case SfxType::OrderAttack:
+    case SfxType::OrderGather:
+    case SfxType::OrderBuild:
+      return randRange(0.98f, 1.02f);
+    default:
+      return 1.f;
+  }
+}
+
+bool isWorldSpaceVoice(SfxType t) {
+  return t == SfxType::ArrowShot || t == SfxType::MeleeHit ||
+         t == SfxType::HallCannon || t == SfxType::GatherTick;
+}
+
+void audioCallback(void*, Uint8* stream, int len) {
+  float* out = reinterpret_cast<float*>(stream);
+  int frames = len / static_cast<int>(sizeof(float) * 2);
+  std::fill(out, out + frames * 2, 0.f);
+
+  const float master = g.muted ? 0.f : g.masterVolume;
+
+  size_t write = 0;
+  for (size_t vIdx = 0; vIdx < g.voices.size(); vIdx++) {
+    Voice& v = g.voices[vIdx];
+    const auto& buf = g.banks[v.sfx];
+    if (buf.size() < 2) continue;
+
+    float pauseDuck = (g.paused && v.worldSpace) ? 0.2f : 1.f;
+    float p = std::clamp(v.pan, -1.f, 1.f);
+    float ang = (p + 1.f) * 0.5f * HALF_PI;
+    float gl = std::cos(ang) * v.gain * pauseDuck;
+    float gr = std::sin(ang) * v.gain * pauseDuck;
+
+    for (int i = 0; i < frames; i++) {
+      size_t idx = static_cast<size_t>(v.pos);
+      if (idx + 1 >= buf.size()) break;
+      float frac = v.pos - static_cast<float>(idx);
+      float s = buf[idx] + (buf[idx + 1] - buf[idx]) * frac;
+      out[i * 2]     += s * gl;
+      out[i * 2 + 1] += s * gr;
+      v.pos += v.rate;
+    }
+
+    if (static_cast<size_t>(v.pos) + 1 < buf.size()) {
+      g.voices[write++] = v;
+    }
+  }
+  g.voices.resize(write);
+
+  if (master <= 0.0001f) {
+    std::fill(out, out + frames * 2, 0.f);
+    return;
+  }
+
+  for (int i = 0; i < frames * 2; i++) {
+    out[i] = std::tanh(out[i] * master * 1.15f);
+  }
+}
+
+void pushVoice(SfxType type, float gain, float pitchMult, float pan) {
+  if (!g.ready) return;
+  size_t idx = static_cast<size_t>(type);
+  if (idx >= SFX_COUNT || g.banks[idx].size() < 2) return;
+
+  uint32_t now = SDL_GetTicks();
+  if (g.hasPlayed[idx] && now - g.lastPlay[idx] < cooldownMsFor(type)) return;
+  g.hasPlayed[idx] = true;
+  g.lastPlay[idx] = now;
+
+  Voice v;
+  v.sfx = idx;
+  v.pos = 0.f;
+  v.rate = std::clamp(pitchMult * pitchJitterFor(type), 0.5f, 2.0f);
+  v.gain = std::clamp(gain, 0.f, 1.5f);
+  v.pan = std::clamp(pan, -1.f, 1.f);
+  v.worldSpace = isWorldSpaceVoice(type);
+
+  SDL_LockAudioDevice(g.device);
+  if (g.voices.size() < MAX_VOICES) {
+    g.voices.push_back(v);
+  } else {
+    size_t weakest = 0;
+    float weakestEnergy = 1e9f;
+    for (size_t i = 0; i < g.voices.size(); i++) {
+      const Voice& cur = g.voices[i];
+      float rem = 1.f - cur.pos / static_cast<float>(g.banks[cur.sfx].size());
+      float e = std::max(0.f, rem) * cur.gain;
+      if (e < weakestEnergy) {
+        weakestEnergy = e;
+        weakest = i;
+      }
+    }
+    if (v.gain >= weakestEnergy) g.voices[weakest] = v;
+  }
+  SDL_UnlockAudioDevice(g.device);
+}
+
+}  // namespace
+
+namespace Audio {
+
+bool init() {
+  if (g.ready) return true;
+  if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) return false;
+
+  bakeAll();
+  g.lastPlay.fill(0u);
+  g.hasPlayed.fill(false);
+  g.voices.clear();
+  g.voices.reserve(MAX_VOICES);
+
+  SDL_AudioSpec want{};
+  want.freq = SAMPLE_RATE;
+  want.format = AUDIO_F32SYS;
+  want.channels = 2;
+  want.samples = 512;
+  want.callback = audioCallback;
+
+  SDL_AudioSpec got{};
+  g.device = SDL_OpenAudioDevice(nullptr, 0, &want, &got, 0);
+  if (g.device == 0) return false;
+
+  g.ready = true;
+  SDL_PauseAudioDevice(g.device, 0);
+  return true;
+}
+
+void shutdown() {
+  if (!g.ready) return;
+  SDL_CloseAudioDevice(g.device);
+  g.device = 0;
+  g.ready = false;
+  g.voices.clear();
+  SDL_QuitSubSystem(SDL_INIT_AUDIO);
+}
+
+void play(SfxType type, float gain, float pitchMult, float pan) {
+  pushVoice(type, gain, pitchMult, pan);
+}
+
+void flushWorld(World& w, Vec2 cam, float zoom, bool paused) {
+  if (g.ready) {
+    SDL_LockAudioDevice(g.device);
+    g.paused = paused;
+    SDL_UnlockAudioDevice(g.device);
+  }
+
+  if (w.sfx.empty()) return;
+
+  const float viewW = Balance::SCREEN_W / std::max(zoom, 0.1f);
+  const float viewH = Balance::SCREEN_H / std::max(zoom, 0.1f);
+  const Vec2 center{cam.x + viewW * 0.5f, cam.y + viewH * 0.5f};
+  const float halfDiag = std::sqrt(viewW * viewW + viewH * viewH) * 0.5f;
+  const float zoomGain = std::clamp(0.75f + 0.25f * zoom, 0.72f, 1.08f);
+
+  for (const SfxEvent& ev : w.sfx) {
+    if (!ev.worldSpace) {
+      if (ev.team == 0 || ev.team == -1) pushVoice(ev.type, 1.f, 1.f, 0.f);
+      continue;
+    }
+
+    float dx = ev.pos.x - center.x;
+    float dy = ev.pos.y - center.y;
+    float pan = std::clamp(dx / (viewW * 0.55f), -1.f, 1.f);
+    float dNorm = std::sqrt(dx * dx + dy * dy) / std::max(halfDiag, 1.f);
+
+    // Alertes/notifications alliées : toujours audibles même hors champ
+    if (ev.type == SfxType::UnderAttack) {
+      if (ev.team == 0) pushVoice(ev.type, 0.92f, 1.f, pan * 0.45f);
+      continue;
+    }
+    if (ev.type == SfxType::BuildComplete ||
+        ev.type == SfxType::UpgradeStart ||
+        ev.type == SfxType::TechComplete ||
+        ev.type == SfxType::UnitReadyWorker ||
+        ev.type == SfxType::UnitReadyMilitia ||
+        ev.type == SfxType::UnitReadyArcher ||
+        ev.type == SfxType::UnitReadyScout ||
+        ev.type == SfxType::UnitReadyWarrior ||
+        ev.type == SfxType::PlaceBuilding) {
+      if (ev.team == 0) {
+        float gDist = std::clamp(1.f - dNorm * 0.25f, 0.65f, 1.f);
+        pushVoice(ev.type, gDist, 1.f, pan * 0.5f);
+      }
+      continue;
+    }
+
+    // Sons du monde (combat / récolte) : filtrés par brouillard et distance
+    int tx = std::clamp(Balance::tileOf(ev.pos.x), 0, Balance::MAP_W - 1);
+    int ty = std::clamp(Balance::tileOf(ev.pos.y), 0, Balance::MAP_H - 1);
+    if (!w.visible[ty * Balance::MAP_W + tx]) continue;
+
+    if (ev.type == SfxType::GatherTick) {
+      if (zoom < 0.7f || dNorm > 0.95f) continue;
+      float gDist = (1.f - dNorm * 0.65f) * 0.16f * zoomGain;
+      pushVoice(ev.type, gDist, 1.f, pan);
+      continue;
+    }
+
+    if (dNorm > 1.85f) continue;
+    float gDist = (dNorm <= 1.f)
+                      ? (1.f - dNorm * 0.35f)
+                      : std::max(0.f, 0.65f * (1.f - (dNorm - 1.f) / 0.85f));
+    float baseGain = (ev.type == SfxType::HallCannon) ? 0.90f : 0.55f;
+    pushVoice(ev.type, baseGain * gDist * zoomGain, 1.f, pan);
+  }
+
+  w.sfx.clear();
+}
+
+void setMuted(bool muted) {
+  if (!g.ready) { g.muted = muted; return; }
+  SDL_LockAudioDevice(g.device);
+  g.muted = muted;
+  SDL_UnlockAudioDevice(g.device);
+}
+
+bool isMuted() { return g.muted; }
+
+void toggleMute() { setMuted(!g.muted); }
+
+void setVolume(float v) {
+  v = std::clamp(v, 0.f, 1.f);
+  if (!g.ready) { g.masterVolume = v; return; }
+  SDL_LockAudioDevice(g.device);
+  g.masterVolume = v;
+  SDL_UnlockAudioDevice(g.device);
+}
+
+float volume() { return g.masterVolume; }
+
+void stepVolume(float delta) {
+  float nv = std::clamp(g.masterVolume + delta, 0.f, 1.f);
+  setVolume(nv);
+  if (nv > 0.001f && g.muted) setMuted(false);
+}
+
+}  // namespace Audio
+
+==================== C:\Users\Djahnis\Downloads\mini_rts\src\ui\Audio.h ====================
+#pragma once
+
+#include "core/Types.h"
+
+struct World;
+
+namespace Audio {
+bool init();
+void shutdown();
+
+void play(SfxType type, float gain = 1.f, float pitchMult = 1.f, float pan = 0.f);
+void flushWorld(World& w, Vec2 cam, float zoom, bool paused);
+
+void setMuted(bool muted);
+bool isMuted();
+void toggleMute();
+
+void setVolume(float v);
+float volume();
+void stepVolume(float delta);
+}  // namespace Audio
+
+==================== C:\Users\Djahnis\Downloads\mini_rts\src\ui\Font.cpp ====================
+#include "Font.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdint>
+
+namespace {
+
+struct Glyph {
+  uint8_t rows[7];
+};
+
+const Glyph& glyphFor(char raw) {
+  unsigned char uc = static_cast<unsigned char>(raw);
+  char c = static_cast<char>(std::toupper(uc));
+
+  static const Glyph SPACE   = {{0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000}};
+  static const Glyph DIGITS[10] = {
+      {{0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110}},  // 0
+      {{0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110}},  // 1
+      {{0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111}},  // 2
+      {{0b01110, 0b10001, 0b00001, 0b00110, 0b00001, 0b10001, 0b01110}},  // 3
+      {{0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010}},  // 4
+      {{0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110}},  // 5
+      {{0b01110, 0b10000, 0b11110, 0b10001, 0b10001, 0b10001, 0b01110}},  // 6
+      {{0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000}},  // 7
+      {{0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110}},  // 8
+      {{0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00001, 0b01110}},  // 9
+  };
+  static const Glyph LETTERS[26] = {
+      {{0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001}},  // A
+      {{0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110}},  // B
+      {{0b01110, 0b10001, 0b10000, 0b10000, 0b10000, 0b10001, 0b01110}},  // C
+      {{0b11100, 0b10010, 0b10001, 0b10001, 0b10001, 0b10010, 0b11100}},  // D
+      {{0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111}},  // E
+      {{0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000}},  // F
+      {{0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01110}},  // G
+      {{0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001}},  // H
+      {{0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110}},  // I
+      {{0b00111, 0b00010, 0b00010, 0b00010, 0b10010, 0b10010, 0b01100}},  // J
+      {{0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001}},  // K
+      {{0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111}},  // L
+      {{0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001}},  // M
+      {{0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001}},  // N
+      {{0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110}},  // O
+      {{0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000}},  // P
+      {{0b01110, 0b10001, 0b10001, 0b10001, 0b10101, 0b10010, 0b01101}},  // Q
+      {{0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001}},  // R
+      {{0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110}},  // S
+      {{0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100}},  // T
+      {{0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110}},  // U
+      {{0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100}},  // V
+      {{0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b11011, 0b10001}},  // W
+      {{0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001}},  // X
+      {{0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100}},  // Y
+      {{0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111}},  // Z
+  };
+  static const Glyph COLON   = {{0b00000, 0b00100, 0b00100, 0b00000, 0b00100, 0b00100, 0b00000}};
+  static const Glyph SLASH   = {{0b00001, 0b00010, 0b00010, 0b00100, 0b01000, 0b01000, 0b10000}};
+  static const Glyph DASH    = {{0b00000, 0b00000, 0b00000, 0b11111, 0b00000, 0b00000, 0b00000}};
+  static const Glyph DOT     = {{0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00100, 0b00100}};
+  static const Glyph EXCL    = {{0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00000, 0b00100}};
+  static const Glyph LBRACK  = {{0b01110, 0b01000, 0b01000, 0b01000, 0b01000, 0b01000, 0b01110}};
+  static const Glyph RBRACK  = {{0b01110, 0b00010, 0b00010, 0b00010, 0b00010, 0b00010, 0b01110}};
+  static const Glyph LPAREN  = {{0b00010, 0b00100, 0b01000, 0b01000, 0b01000, 0b00100, 0b00010}};
+  static const Glyph RPAREN  = {{0b01000, 0b00100, 0b00010, 0b00010, 0b00010, 0b00100, 0b01000}};
+  static const Glyph PLUS    = {{0b00000, 0b00100, 0b00100, 0b11111, 0b00100, 0b00100, 0b00000}};
+  static const Glyph PERCENT = {{0b11001, 0b11010, 0b00010, 0b00100, 0b01000, 0b01011, 0b10011}};
+  static const Glyph PIPE    = {{0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100}};
+
+  if (c >= '0' && c <= '9') return DIGITS[c - '0'];
+  if (c >= 'A' && c <= 'Z') return LETTERS[c - 'A'];
+  switch (c) {
+    case ':': return COLON;
+    case '/': return SLASH;
+    case '-': return DASH;
+    case '.': return DOT;
+    case '!': return EXCL;
+    case '[': return LBRACK;
+    case ']': return RBRACK;
+    case '(': return LPAREN;
+    case ')': return RPAREN;
+    case '+': return PLUS;
+    case '%': return PERCENT;
+    case '|': return PIPE;
+    default:  return SPACE;
+  }
+}
+
+}  // namespace
+
+namespace Draw {
+
+void rect(SDL_Renderer* r, int x, int y, int w, int h, int R, int G, int B, int A) {
+  SDL_SetRenderDrawColor(r, R, G, B, A);
+  SDL_Rect rc{x, y, w, h};
+  SDL_RenderFillRect(r, &rc);
+}
+
+void frame(SDL_Renderer* r, int x, int y, int w, int h, int R, int G, int B, int A) {
+  SDL_SetRenderDrawColor(r, R, G, B, A);
+  SDL_Rect rc{x, y, w, h};
+  SDL_RenderDrawRect(r, &rc);
+}
+
+void circle(SDL_Renderer* r, int cx, int cy, int rad) {
+  SDL_Point p[25];
+  for (int i = 0; i <= 24; i++) {
+    float a = i * 6.2831853f / 24.f;
+    p[i] = {cx + static_cast<int>(std::cos(a) * rad), cy + static_cast<int>(std::sin(a) * rad)};
+  }
+  SDL_RenderDrawLines(r, p, 25);
+}
+
+void dashedLine(SDL_Renderer* r, int x0, int y0, int x1, int y1, int dashLen, int gapLen) {
+  float dx = static_cast<float>(x1 - x0);
+  float dy = static_cast<float>(y1 - y0);
+  float total = std::sqrt(dx * dx + dy * dy);
+  if (total < 1.f) return;
+  float ux = dx / total;
+  float uy = dy / total;
+  float step = static_cast<float>(dashLen + gapLen);
+  for (float d = 0.f; d < total; d += step) {
+    float d2 = std::min(total, d + dashLen);
+    SDL_RenderDrawLine(r,
+                       static_cast<int>(x0 + ux * d),
+                       static_cast<int>(y0 + uy * d),
+                       static_cast<int>(x0 + ux * d2),
+                       static_cast<int>(y0 + uy * d2));
+  }
+}
+
+int textWidth(const std::string& str, int scale) {
+  if (str.empty()) return 0;
+  return static_cast<int>(str.size()) * 6 * scale - scale;
+}
+
+int textHeight(int scale) { return 7 * scale; }
+
+void text(SDL_Renderer* r, int x, int y, const std::string& str, int scale, int R, int G, int B, int A) {
+  SDL_SetRenderDrawColor(r, R, G, B, A);
+  int cx = x;
+  for (char ch : str) {
+    const Glyph& g = glyphFor(ch);
+    for (int row = 0; row < 7; row++) {
+      for (int col = 0; col < 5; col++) {
+        if ((g.rows[row] >> (4 - col)) & 1) {
+          SDL_Rect rc{cx + col * scale, y + row * scale, scale, scale};
+          SDL_RenderFillRect(r, &rc);
+        }
+      }
+    }
+    cx += 6 * scale;
+  }
+}
+
+void textCentered(SDL_Renderer* r, int cx, int cy, const std::string& str, int scale, int R, int G, int B, int A) {
+  int w = textWidth(str, scale);
+  int h = textHeight(scale);
+  text(r, cx - w / 2, cy - h / 2, str, scale, R, G, B, A);
+}
+
+}  // namespace Draw
+
+==================== C:\Users\Djahnis\Downloads\mini_rts\src\ui\Font.h ====================
+#pragma once
+
+#include <SDL.h>
+#include <string>
+
+namespace Draw {
+
+void rect(SDL_Renderer* r, int x, int y, int w, int h, int R, int G, int B, int A = 255);
+void frame(SDL_Renderer* r, int x, int y, int w, int h, int R, int G, int B, int A = 255);
+void circle(SDL_Renderer* r, int cx, int cy, int rad);
+void dashedLine(SDL_Renderer* r, int x0, int y0, int x1, int y1, int dashLen, int gapLen);
+
+// Police bitmap 5x7 (ASCII majuscules, chiffres et ponctuation basique)
+int textWidth(const std::string& text, int scale);
+int textHeight(int scale);
+void text(SDL_Renderer* r, int x, int y, const std::string& str, int scale, int R, int G, int B, int A = 255);
+void textCentered(SDL_Renderer* r, int cx, int cy, const std::string& str, int scale, int R, int G, int B, int A = 255);
+
+}  // namespace Draw
+
+==================== C:\Users\Djahnis\Downloads\mini_rts\src\ui\Input.cpp ====================
+#include "ui/Audio.h"
+#include "ui/Renderer.h"
+
+#include <algorithm>
+#include <cmath>
+#include <vector>
+
+using namespace Balance;
+
+void UIState::clampCam() {
+  const float viewW = SCREEN_W / zoom;
+  const float viewH = SCREEN_H / zoom;
+  const float mapW = static_cast<float>(MAP_W * TILE);
+  const float mapH = static_cast<float>(MAP_H * TILE);
+  const float keep = static_cast<float>(TILE * 2);
+  cam.x = std::clamp(cam.x, keep - viewW, mapW - keep);
+  cam.y = std::clamp(cam.y, keep - viewH, mapH - keep);
+}
+
+namespace {
+
+constexpr float TWO_PI = 6.2831853f;
+constexpr int RDRAG_THRESHOLD_PX = 14;
+constexpr size_t RDRAG_MAX_POINTS = 512;
+
+bool toggleFullscreen(SDL_Window* window, UIState& ui) {
+  if (ui.fullscreen) {
+    if (SDL_SetWindowFullscreen(window, 0) != 0) {
+      SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "Unable to leave fullscreen: %s", SDL_GetError());
+      return false;
+    }
+    SDL_SetWindowBordered(window, SDL_TRUE);
+    SDL_SetWindowSize(window, ui.windowedW, ui.windowedH);
+    SDL_SetWindowPosition(window, ui.windowedX, ui.windowedY);
+    ui.fullscreen = false;
+    return true;
+  }
+
+  SDL_GetWindowPosition(window, &ui.windowedX, &ui.windowedY);
+  SDL_GetWindowSize(window, &ui.windowedW, &ui.windowedH);
+  ui.windowedBoundsSaved = true;
+  if (SDL_SetWindowFullscreen(window, SDL_WINDOW_FULLSCREEN_DESKTOP) != 0) {
+    SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "Unable to enter fullscreen: %s", SDL_GetError());
+    return false;
+  }
+  ui.fullscreen = true;
+  return true;
+}
+
+struct StaticBox {
+  float x0 = 0.f, y0 = 0.f, x1 = 0.f, y1 = 0.f;
+};
+
+float dist2(Vec2 a, Vec2 b) {
+  float dx = a.x - b.x;
+  float dy = a.y - b.y;
+  return dx * dx + dy * dy;
+}
+
+void clearRightDrag(UIState& ui) {
+  ui.rdragPending = false;
+  ui.rdragActive = false;
+  ui.rdragAttackMove = false;
+  ui.rdragPoints.clear();
+}
+
+void collectStaticBoxesRect(const World& w, float minX, float minY, float maxX, float maxY,
+                            float pad, std::vector<StaticBox>& out) {
+  out.clear();
+  auto appendList = [&](const std::vector<int>& ids) {
+    for (int id : ids) {
+      const Entity* e = w.get(id);
+      if (!e || !e->alive) continue;
+      int n = stats(e->kind).tiles;
+      float x0 = static_cast<float>(e->bld.tx * TILE) - pad;
+      float y0 = static_cast<float>(e->bld.ty * TILE) - pad;
+      float x1 = static_cast<float>((e->bld.tx + n) * TILE) + pad;
+      float y1 = static_cast<float>((e->bld.ty + n) * TILE) + pad;
+      if (x1 < minX || x0 > maxX || y1 < minY || y0 > maxY) continue;
+      out.push_back({x0, y0, x1, y1});
+    }
+  };
+
+  // Les fermes (farmIds) sont praticables, on ne les ajoute donc pas.
+  appendList(w.buildingIds);
+  appendList(w.mineIds);
+  appendList(w.treeIds);
+}
+
+void collectStaticBoxes(const World& w, Vec2 center, float halfExtent, float pad,
+                        std::vector<StaticBox>& out) {
+  collectStaticBoxesRect(w, center.x - halfExtent, center.y - halfExtent,
+                         center.x + halfExtent, center.y + halfExtent, pad, out);
+}
+
+bool isStaticPointFree(const World& w, Vec2 p, float pad,
+                       const std::vector<StaticBox>& boxes) {
+  const float mapW = static_cast<float>(MAP_W * TILE);
+  const float mapH = static_cast<float>(MAP_H * TILE);
+  if (p.x < pad || p.y < pad || p.x > mapW - pad || p.y > mapH - pad) return false;
+
+  int tx0 = std::clamp(tileOf(p.x - pad), 0, MAP_W - 1);
+  int tx1 = std::clamp(tileOf(p.x + pad), 0, MAP_W - 1);
+  int ty0 = std::clamp(tileOf(p.y - pad), 0, MAP_H - 1);
+  int ty1 = std::clamp(tileOf(p.y + pad), 0, MAP_H - 1);
+  for (int ty = ty0; ty <= ty1; ty++) {
+    for (int tx = tx0; tx <= tx1; tx++) {
+      if (w.terrain[ty * MAP_W + tx]) return false;
+    }
+  }
+
+  for (const StaticBox& b : boxes) {
+    if (p.x >= b.x0 && p.x <= b.x1 && p.y >= b.y0 && p.y <= b.y1) return false;
+  }
+  return true;
+}
+
+bool isFarEnough(Vec2 p, const std::vector<Vec2>& reserved, float minSep) {
+  if (minSep <= 0.f) return true;
+  float minSep2 = minSep * minSep;
+  for (const Vec2& r : reserved) {
+    if (dist2(p, r) < minSep2) return false;
+  }
+  return true;
+}
+
+Vec2 findStaticSpotNear(const World& w, Vec2 target, float pad,
+                        const std::vector<StaticBox>& boxes,
+                        const std::vector<Vec2>& reserved, float minSep) {
+  if (isStaticPointFree(w, target, pad, boxes) && isFarEnough(target, reserved, minSep)) {
+    return target;
+  }
+
+  const float step = std::max(10.f, (minSep > 0.f ? minSep : static_cast<float>(TILE)) * 0.5f);
+  for (int ring = 1; ring <= 16; ring++) {
+    float rad = static_cast<float>(ring) * step;
+    int samples = std::max(12, ring * 8);
+    for (int k = 0; k < samples; k++) {
+      float ang = (TWO_PI * static_cast<float>(k)) / static_cast<float>(samples);
+      Vec2 cand{target.x + std::cos(ang) * rad, target.y + std::sin(ang) * rad};
+      if (!isStaticPointFree(w, cand, pad, boxes)) continue;
+      if (!isFarEnough(cand, reserved, minSep)) continue;
+      return cand;
+    }
+  }
+
+  if (minSep > 0.f) {
+    std::vector<Vec2> empty;
+    return findStaticSpotNear(w, target, pad, boxes, empty, 0.f);
+  }
+
+  const float mapW = static_cast<float>(MAP_W * TILE);
+  const float mapH = static_cast<float>(MAP_H * TILE);
+  return {std::clamp(target.x, pad, mapW - pad), std::clamp(target.y, pad, mapH - pad)};
+}
+
+std::vector<Vec2> buildFormationSlots(const World& w, Vec2 wp, int count,
+                                      float pad, float spacing) {
+  std::vector<Vec2> slots;
+  if (count <= 0) return slots;
+
+  const int cols = static_cast<int>(std::ceil(std::sqrt(static_cast<double>(count))));
+  const int rows = (count + cols - 1) / cols;
+  const float halfGrid = static_cast<float>(std::max(cols, rows)) * spacing * 0.5f;
+
+  std::vector<StaticBox> boxes;
+  collectStaticBoxes(w, wp, halfGrid + 280.f, pad, boxes);
+
+  std::vector<Vec2> none;
+  Vec2 anchor = findStaticSpotNear(w, wp, pad, boxes, none, 0.f);
+  if (dist2(anchor, wp) > 64.f * 64.f) {
+    collectStaticBoxes(w, anchor, halfGrid + 280.f, pad, boxes);
+  }
+
+  slots.reserve(count);
+  if (count == 1) {
+    slots.push_back(anchor);
+    return slots;
+  }
+
+  const float minSep = spacing * 0.85f;
+  for (int i = 0; i < count; i++) {
+    int r = i / cols;
+    int c = i % cols;
+    int colsInRow = (r == rows - 1) ? (count - r * cols) : cols;
+    Vec2 ideal{
+        anchor.x + (static_cast<float>(c) - static_cast<float>(colsInRow - 1) * 0.5f) * spacing,
+        anchor.y + (static_cast<float>(r) - static_cast<float>(rows - 1) * 0.5f) * spacing};
+    slots.push_back(findStaticSpotNear(w, ideal, pad, boxes, slots, minSep));
+  }
+  return slots;
+}
+
+Vec2 samplePolylinePos(const std::vector<Vec2>& pts, const std::vector<float>& cum, float s) {
+  if (pts.empty()) return {};
+  if (pts.size() == 1 || cum.empty() || s <= 0.f) return pts.front();
+  const float total = cum.back();
+  if (s >= total) return pts.back();
+
+  auto it = std::upper_bound(cum.begin(), cum.end(), s);
+  size_t idx = (it == cum.begin()) ? 0 : static_cast<size_t>((it - cum.begin()) - 1);
+  if (idx + 1 >= pts.size()) return pts.back();
+  float seg = cum[idx + 1] - cum[idx];
+  float t = (seg > 0.0001f) ? (s - cum[idx]) / seg : 0.f;
+  return pts[idx] + (pts[idx + 1] - pts[idx]) * t;
+}
+
+Vec2 samplePolylineTangent(const std::vector<Vec2>& pts, const std::vector<float>& cum,
+                           float s, bool closedLoop) {
+  float total = cum.empty() ? 0.f : cum.back();
+  if (total < 0.001f) return {1.f, 0.f};
+
+  float delta = std::min(16.f, total * 0.25f);
+  float s0 = s - delta;
+  float s1 = s + delta;
+  if (closedLoop) {
+    while (s0 < 0.f) s0 += total;
+    while (s1 >= total) s1 -= total;
+  } else {
+    s0 = std::max(0.f, s0);
+    s1 = std::min(total, s1);
+  }
+  Vec2 d = samplePolylinePos(pts, cum, s1) - samplePolylinePos(pts, cum, s0);
+  float l = len(d);
+  return (l > 0.001f) ? (d * (1.f / l)) : Vec2{1.f, 0.f};
+}
+
+std::vector<Vec2> buildDrawLineSlots(const World& w, const std::vector<Vec2>& pts,
+                                     const std::vector<Vec2>& starts,
+                                     float pad, float spacing) {
+  const int count = static_cast<int>(starts.size());
+  if (count <= 0 || pts.empty()) return {};
+
+  if (count == 1) {
+    std::vector<StaticBox> boxes;
+    collectStaticBoxes(w, pts.back(), 240.f, pad, boxes);
+    std::vector<Vec2> none;
+    return {findStaticSpotNear(w, pts.back(), pad, boxes, none, 0.f)};
+  }
+
+  std::vector<float> cum(pts.size(), 0.f);
+  float minX = pts[0].x, maxX = pts[0].x;
+  float minY = pts[0].y, maxY = pts[0].y;
+  for (size_t i = 1; i < pts.size(); i++) {
+    cum[i] = cum[i - 1] + dist(pts[i - 1], pts[i]);
+    minX = std::min(minX, pts[i].x);
+    maxX = std::max(maxX, pts[i].x);
+    minY = std::min(minY, pts[i].y);
+    maxY = std::max(maxY, pts[i].y);
+  }
+  const float totalLen = cum.back();
+  if (totalLen < 1.f) {
+    return buildFormationSlots(w, pts.back(), count, pad, spacing);
+  }
+
+  Vec2 armyCenter{0.f, 0.f};
+  for (const Vec2& st : starts) armyCenter = armyCenter + st;
+  armyCenter = armyCenter * (1.f / static_cast<float>(count));
+
+  const bool closedLoop = (count >= 3 && totalLen >= spacing * 2.5f &&
+                           dist(pts.front(), pts.back()) < spacing * 0.85f);
+
+  const int perRow = closedLoop
+                         ? std::max(1, static_cast<int>(std::floor(totalLen / spacing)))
+                         : std::max(1, static_cast<int>(std::floor(totalLen / spacing)) + 1);
+  const int rows = (count + perRow - 1) / perRow;
+
+  // Oriente la normale vers l'armée pour que les rangs supplémentaires se placent derrière le trait.
+  Vec2 midPos = samplePolylinePos(pts, cum, totalLen * 0.5f);
+  Vec2 midTan = samplePolylineTangent(pts, cum, totalLen * 0.5f, closedLoop);
+  Vec2 nA{-midTan.y, midTan.x};
+  Vec2 toArmy = armyCenter - midPos;
+  const float sideSign = ((nA.x * toArmy.x + nA.y * toArmy.y) >= 0.f) ? 1.f : -1.f;
+
+  const float margin = static_cast<float>(rows) * spacing + 220.f;
+  std::vector<StaticBox> boxes;
+  collectStaticBoxesRect(w, minX - margin, minY - margin, maxX + margin, maxY + margin, pad, boxes);
+
+  std::vector<Vec2> slots;
+  slots.reserve(count);
+  const float minSep = spacing * 0.85f;
+
+  for (int r = 0; r < rows; r++) {
+    int remaining = count - r * perRow;
+    int colsInRow = std::min(perRow, remaining);
+    float rowOffset = static_cast<float>(r) * spacing;
+
+    for (int c = 0; c < colsInRow; c++) {
+      float s = totalLen * 0.5f;
+      if (colsInRow == 1) {
+        s = totalLen * 0.5f;
+      } else if (closedLoop) {
+        s = (totalLen * static_cast<float>(c)) / static_cast<float>(colsInRow);
+      } else if (r == rows - 1 && colsInRow < perRow) {
+        float stepS = (perRow > 1) ? (totalLen / static_cast<float>(perRow - 1)) : spacing;
+        float span = static_cast<float>(colsInRow - 1) * stepS;
+        s = (totalLen - span) * 0.5f + static_cast<float>(c) * stepS;
+      } else {
+        s = (totalLen * static_cast<float>(c)) / static_cast<float>(colsInRow - 1);
+      }
+
+      Vec2 base = samplePolylinePos(pts, cum, s);
+      Vec2 tan = samplePolylineTangent(pts, cum, s, closedLoop);
+      Vec2 normal{-tan.y * sideSign, tan.x * sideSign};
+      Vec2 ideal = base + normal * rowOffset;
+      slots.push_back(findStaticSpotNear(w, ideal, pad, boxes, slots, minSep));
+    }
+  }
+  return slots;
+}
+
+Vec2 expectedUnitPos(const Entity& u, bool append) {
+  if (!append) return u.pos;
+  if (!u.move.queue.empty()) return u.move.queue.back().dest;
+  if (u.order == Order::Move || u.order == Order::AttackMove ||
+      (u.order == Order::Attack && u.move.attackMove)) {
+    return u.move.attackMove ? u.move.attackMoveDest : u.move.dest;
+  }
+  return u.pos;
+}
+
+std::vector<int> assignSlotsNoCross(const std::vector<Vec2>& starts,
+                                    const std::vector<Vec2>& slots) {
+  const int n = static_cast<int>(starts.size());
+  std::vector<int> assign(n);
+  for (int i = 0; i < n; i++) assign[i] = i;
+
+  for (int pass = 0; pass < 12; pass++) {
+    bool improved = false;
+    for (int i = 0; i < n; i++) {
+      for (int j = i + 1; j < n; j++) {
+        float cur = std::sqrt(dist2(starts[i], slots[assign[i]])) +
+                    std::sqrt(dist2(starts[j], slots[assign[j]]));
+        float swp = std::sqrt(dist2(starts[i], slots[assign[j]])) +
+                    std::sqrt(dist2(starts[j], slots[assign[i]]));
+        if (swp + 0.05f < cur) {
+          std::swap(assign[i], assign[j]);
+          improved = true;
+        }
+      }
+    }
+    if (!improved) break;
+  }
+  return assign;
+}
+
+void issueGroupMove(World& w, const std::vector<Entity*>& units, Vec2 wp,
+                    bool attackMove, bool append) {
+  if (units.empty()) return;
+
+  float maxRad = 0.f;
+  for (const Entity* u : units) {
+    maxRad = std::max(maxRad, unitRadius(u->kind));
+  }
+  const float spacing = std::max(28.f, maxRad * 2.f + 12.f);
+  std::vector<Vec2> slots = buildFormationSlots(w, wp, static_cast<int>(units.size()),
+                                                maxRad, spacing);
+
+  std::vector<Vec2> starts;
+  starts.reserve(units.size());
+  for (const Entity* u : units) {
+    starts.push_back(expectedUnitPos(*u, append));
+  }
+  std::vector<int> assign = assignSlotsNoCross(starts, slots);
+
+  for (size_t i = 0; i < units.size(); i++) {
+    Entity& u = *units[i];
+    Vec2 dst = slots[assign[i]];
+    bool queueFlag = append && (u.order != Order::None);
+    if (attackMove) w.orderAttackMove(u, dst, queueFlag);
+    else w.orderMove(u, dst, queueFlag);
+  }
+}
+
+bool isInMinimap(int x, int y, int& mx0, int& my0) {
+  mx0 = SCREEN_W - MAP_W * MINI - 8;
+  my0 = SCREEN_H - MAP_H * MINI - 8;
+  return x >= mx0 && x < mx0 + MAP_W * MINI && y >= my0 && y < my0 + MAP_H * MINI;
+}
+
+Vec2 minimapToWorld(int x, int y, int mx0, int my0) {
+  float tx = static_cast<float>(x - mx0) / static_cast<float>(MINI);
+  float ty = static_cast<float>(y - my0) / static_cast<float>(MINI);
+  return {tx * TILE, ty * TILE};
+}
+
+bool isShiftDown() {
+  return (SDL_GetModState() & KMOD_SHIFT) != 0;
+}
+
+bool isVisibleOnScreen(const Entity& e, const UIState& ui) {
+  Vec2 sp = ui.w2s(e.pos);
+  return sp.x >= -20.f && sp.x <= SCREEN_W + 20.f &&
+         sp.y >= -20.f && sp.y <= SCREEN_H + 20.f;
+}
+
+bool hasUnitSelected(const World& w, const UIState& ui) {
+  for (int id : ui.sel) {
+    const Entity* e = w.get(id);
+    if (e && e->alive && e->team == 0 && !isStructure(*e)) return true;
+  }
+  return false;
+}
+
+void deconstructSelectedBuildings(World& w, UIState& ui) {
+  for (int id : ui.sel) {
+    Entity* b = w.get(id);
+    if (!b || !b->alive || b->team != 0 || !isOwnedStructure(*b) ||
+        b->bld.progress < 1.f || b->bld.deconstructing || b->bld.selfDestructing) {
+      continue;
+    }
+    if (w.startDeconstruct(*b)) {
+      w.addPing(b->pos, 255, 165, 50);
+    }
+  }
+}
+
+void cancelDeconstructSelectedBuildings(World& w, UIState& ui) {
+  for (int id : ui.sel) {
+    Entity* b = w.get(id);
+    if (!b || !b->alive || b->team != 0 || !isOwnedStructure(*b) ||
+        !b->bld.deconstructing || b->bld.selfDestructing) {
+      continue;
+    }
+    if (w.cancelDeconstruct(*b)) {
+      w.addPing(b->pos, 220, 220, 235);
+    }
+  }
+}
+
+void selfDestructSelectedBuildings(World& w, UIState& ui) {
+  for (int id : ui.sel) {
+    Entity* b = w.get(id);
+    if (!b || !b->alive || b->team != 0 || !isOwnedStructure(*b) ||
+        b->bld.selfDestructing) {
+      continue;
+    }
+    if (w.startSelfDestruct(*b)) {
+      w.addPing(b->pos, 255, 65, 50);
+    }
+  }
+}
+
+void cancelSelfDestructSelectedBuildings(World& w, UIState& ui) {
+  for (int id : ui.sel) {
+    Entity* b = w.get(id);
+    if (!b || !b->alive || b->team != 0 || !isOwnedStructure(*b) ||
+        !b->bld.selfDestructing) {
+      continue;
+    }
+    if (w.cancelSelfDestruct(*b)) {
+      w.addPing(b->pos, 255, 195, 95);
+    }
+  }
+}
+
+}  // namespace
+
+namespace Input {
+
+bool computeDrawLinePreview(const World& w, const UIState& ui,
+                            std::vector<FormationSlotPreview>& out) {
+  out.clear();
+  if (!ui.rdragActive || ui.rdragPoints.size() < 2) return false;
+
+  std::vector<const Entity*> units;
+  float maxRad = 0.f;
+  for (int id : ui.sel) {
+    const Entity* e = w.get(id);
+    if (!e || !e->alive || e->team != 0 || isStructure(*e)) continue;
+    units.push_back(e);
+    maxRad = std::max(maxRad, unitRadius(e->kind));
+  }
+  if (units.empty()) return false;
+
+  const bool append = isShiftDown();
+  std::vector<Vec2> starts;
+  starts.reserve(units.size());
+  for (const Entity* u : units) {
+    starts.push_back(expectedUnitPos(*u, append));
+  }
+
+  const float spacing = std::max(28.f, maxRad * 2.f + 12.f);
+  std::vector<Vec2> slots = buildDrawLineSlots(w, ui.rdragPoints, starts, maxRad, spacing);
+  if (slots.size() != units.size()) return false;
+
+  std::vector<int> assign = assignSlotsNoCross(starts, slots);
+  out.reserve(units.size());
+  for (size_t i = 0; i < units.size(); i++) {
+    out.push_back({units[i]->id, starts[i], slots[assign[i]]});
+  }
+  return true;
+}
+
+Entity* pickWorld(World& w, Vec2 wp, float unitPickRadius) {
+  for (int i = static_cast<int>(w.unitIds.size()) - 1; i >= 0; i--) {
+    Entity* e = w.get(w.unitIds[i]);
+    if (!e || !e->alive || !w.seen(*e)) continue;
+    if (dist(e->pos, wp) < unitPickRadius) return e;
+  }
+  auto pickInList = [&](const std::vector<int>& ids) -> Entity* {
+    for (int id : ids) {
+      Entity* e = w.get(id);
+      if (!e || !e->alive || !w.seen(*e)) continue;
+      int n = stats(e->kind).tiles;
+      if (wp.x >= e->bld.tx * TILE && wp.x < (e->bld.tx + n) * TILE &&
+          wp.y >= e->bld.ty * TILE && wp.y < (e->bld.ty + n) * TILE) {
+        return e;
+      }
+    }
+    return nullptr;
+  };
+  if (Entity* e = pickInList(w.buildingIds)) return e;
+  if (Entity* e = pickInList(w.farmIds)) return e;
+  if (Entity* e = pickInList(w.mineIds)) return e;
+  return pickInList(w.treeIds);
+}
+
+Entity* pick(World& w, int screenX, int screenY, const UIState& ui) {
+  float rad = std::max(14.f, 12.f / ui.zoom);
+  return pickWorld(w, ui.s2w(screenX, screenY), rad);
+}
+
+void selectRect(World& w, UIState& ui, int x0, int y0, int x1, int y1) {
+  ui.sel.clear();
+  ui.attackMoveMode = false;
+
+  if (std::abs(x1 - x0) < 5 && std::abs(y1 - y0) < 5) {
+    Entity* p = pick(w, x1, y1, ui);
+    if (!p || p->team != 0) {
+      ui.lastClickTime = 0;
+      ui.lastClickId = -1;
+      return;
+    }
+
+    uint32_t now = SDL_GetTicks();
+    bool isDouble = (ui.lastClickTime > 0) &&
+                    (now - ui.lastClickTime <= 380u) &&
+                    (p->id == ui.lastClickId) &&
+                    (std::abs(x1 - ui.lastClickX) < 20 && std::abs(y1 - ui.lastClickY) < 20);
+
+    if (isDouble) {
+      auto addSameTypeOnScreen = [&](const std::vector<int>& ids) {
+        for (int id : ids) {
+          const Entity* e = w.get(id);
+          if (e && e->alive && e->team == 0 && e->kind == p->kind && isVisibleOnScreen(*e, ui)) {
+            ui.sel.push_back(e->id);
+          }
+        }
+      };
+      if (!isStructure(*p)) addSameTypeOnScreen(w.unitIds);
+      else if (p->kind == Kind::Farm) addSameTypeOnScreen(w.farmIds);
+      else addSameTypeOnScreen(w.buildingIds);
+      if (ui.sel.empty()) ui.sel.push_back(p->id);
+      ui.lastClickTime = 0;
+      ui.lastClickId = -1;
+      Audio::play(SfxType::Select, 0.95f, 1.15f);
+      return;
+    }
+
+    ui.sel.push_back(p->id);
+    ui.lastClickTime = now;
+    ui.lastClickId = p->id;
+    ui.lastClickX = x1;
+    ui.lastClickY = y1;
+    Audio::play(SfxType::Select, 0.85f);
+    return;
+  }
+
+  ui.lastClickTime = 0;
+  ui.lastClickId = -1;
+  Vec2 a = ui.s2w(std::min(x0, x1), std::min(y0, y1));
+  Vec2 b = ui.s2w(std::max(x0, x1), std::max(y0, y1));
+  for (int id : w.unitIds) {
+    const Entity* e = w.get(id);
+    if (e && e->alive && e->team == 0 &&
+        e->pos.x >= a.x && e->pos.x <= b.x && e->pos.y >= a.y && e->pos.y <= b.y) {
+      ui.sel.push_back(e->id);
+    }
+  }
+  if (!ui.sel.empty()) {
+    Audio::play(SfxType::Select, 0.85f);
+  }
+}
+
+void command(World& w, const UIState& ui, Vec2 wp, bool append) {
+  std::vector<Entity*> us;
+  std::vector<Entity*> prods;
+  for (int id : ui.sel) {
+    Entity* e = w.get(id);
+    if (!e || !e->alive || e->team != 0) continue;
+    if (!isStructure(*e)) us.push_back(e);
+    else if (isProducer(*e)) prods.push_back(e);
+  }
+
+  Entity* t = pickWorld(w, wp);
+
+  if (!us.empty()) {
+    if (append) {
+      bool issuedAtk = false;
+      float maxRad = 0.f;
+      for (const Entity* u : us) maxRad = std::max(maxRad, unitRadius(u->kind));
+      const float spacing = std::max(28.f, maxRad * 2.f + 12.f);
+      std::vector<Vec2> slots = buildFormationSlots(w, wp, static_cast<int>(us.size()),
+                                                    maxRad, spacing);
+      std::vector<Vec2> starts;
+      starts.reserve(us.size());
+      for (const Entity* u : us) starts.push_back(expectedUnitPos(*u, true));
+      std::vector<int> assign = assignSlotsNoCross(starts, slots);
+
+      for (size_t i = 0; i < us.size(); i++) {
+        Entity& u = *us[i];
+        Vec2 dst = slots[assign[i]];
+        bool queueFlag = (u.order != Order::None);
+        if (t && t->team == 1 && stats(u.kind).damage > 0.f) {
+          w.orderAttackMove(u, dst, queueFlag);
+          issuedAtk = true;
+        } else {
+          w.orderMove(u, dst, queueFlag);
+        }
+      }
+      w.addPing(wp, 100, 245, 195);
+      Audio::play(issuedAtk ? SfxType::OrderAttackMove : SfxType::OrderMove);
+      return;
+    }
+
+    if (t && t->team == 1) {
+      bool issuedAtk = false;
+      std::vector<Entity*> walkers;
+      for (auto* u : us) {
+        if (stats(u->kind).damage > 0.f) {
+          w.orderAttack(*u, t->id, false);
+          issuedAtk = true;
+        } else {
+          walkers.push_back(u);
+        }
+      }
+      issueGroupMove(w, walkers, wp, false, false);
+      w.addPing(t->pos, 240, 70, 60);
+      Audio::play(issuedAtk ? SfxType::OrderAttack : SfxType::OrderMove);
+    } else if (t && t->team == 0 && isOwnedStructure(*t) && t->bld.deconstructing) {
+      bool issuedDecon = false;
+      std::vector<Entity*> walkers;
+      for (auto* u : us) {
+        if (u->kind == Kind::Worker) {
+          w.orderDeconstruct(*u, t->id);
+          issuedDecon = true;
+        } else {
+          walkers.push_back(u);
+        }
+      }
+      issueGroupMove(w, walkers, wp, false, false);
+      w.addPing(t->pos, 255, 165, 50);
+      Audio::play(issuedDecon ? SfxType::OrderBuild : SfxType::OrderMove);
+    } else if (t && t->team == 0 && isOwnedStructure(*t) &&
+               t->bld.progress < 1.f && !t->bld.selfDestructing) {
+      bool issuedBuild = false;
+      std::vector<Entity*> walkers;
+      for (auto* u : us) {
+        if (u->kind == Kind::Worker) {
+          w.orderBuild(*u, t->id);
+          issuedBuild = true;
+        } else {
+          walkers.push_back(u);
+        }
+      }
+      issueGroupMove(w, walkers, wp, false, false);
+      w.addPing(t->pos, 255, 180, 50);
+      Audio::play(issuedBuild ? SfxType::OrderBuild : SfxType::OrderMove);
+    } else if (t && t->team == 0 && isOwnedStructure(*t) &&
+               t->bld.progress >= 1.f &&
+               t->hp < effectiveStats(*t, w.teamTech[0]).hp &&
+               !(isDropOff(*t) && std::any_of(us.begin(),us.end(),[](const Entity* u){return u->kind==Kind::Worker&&u->gather.carried>0;}))) {
+      bool issuedRepair=false;
+      std::vector<Entity*> walkers;
+      for(auto* u:us){
+        if(u->kind==Kind::Worker){         if (w.orderRepair(*u,t->id)) issuedRepair=true; }
+        else walkers.push_back(u);
+      }
+      issueGroupMove(w,walkers,wp,false,false);
+      w.addPing(t->pos,120,255,120);
+      if(issuedRepair) Audio::play(SfxType::OrderBuild); else Audio::play(SfxType::OrderMove);
+    } else if (t && isGatherableFor(*t, 0)) {
+      bool issuedGather = false;
+      std::vector<Entity*> walkers;
+      for (auto* u : us) {
+        if (u->kind == Kind::Worker) {
+          int targetId = t->id;
+          if (t->kind == Kind::Tree && w.countWorkersOnTarget(t->id, u->id) >= 2) {
+            int alt = w.nearestReachableTree(u->pos, t->pos, u->id);
+            if (alt >= 0) {
+              const Entity* altTree = w.get(alt);
+              if (altTree && dist(altTree->pos, t->pos) <= TILE * 5.f) {
+                targetId = alt;
+              }
+            }
+          }
+          if (w.orderGather(*u, targetId)) {
+            issuedGather = true;
+          } else if (t->kind == Kind::Farm) {
+            int alt = w.nearestFreeFarm(0, t->pos, u->id, TILE * 14.f);
+            if (alt >= 0 && w.orderGather(*u, alt)) issuedGather = true;
+            else walkers.push_back(u);
+          } else {
+            walkers.push_back(u);
+          }
+        } else {
+          walkers.push_back(u);
+        }
+      }
+      issueGroupMove(w, walkers, wp, false, false);
+      if (t->kind == Kind::Tree) w.addPing(t->pos, 150, 220, 90);
+      else if (t->kind == Kind::Farm) w.addPing(t->pos, 220, 210, 80);
+      else w.addPing(t->pos, 255, 220, 60);
+      Audio::play(issuedGather ? SfxType::OrderGather : SfxType::OrderMove);
+    } else if (t && t->team == 0 && isDropOff(*t)) {
+      bool issuedDropOff = false;
+      std::vector<Entity*> walkers;
+      for (auto* u : us) {
+        if (u->kind == Kind::Worker && u->gather.carried > 0) {
+          if (u->order != Order::Gather) {
+            w.releaseFarmSlot(*u);
+            u->target = -1;
+          }
+          u->move.attackMove = false;
+          u->move.queue.clear();
+          u->order = Order::Gather;
+          u->gather.phase = GatherPhase::Returning;
+          u->move.path.clear();
+          u->move.pathIdx = 0;
+          u->move.repath = 0.f;
+          u->move.stuckTimer = 0.f;
+          issuedDropOff = true;
+        } else {
+          walkers.push_back(u);
+        }
+      }
+      issueGroupMove(w, walkers, wp, false, false);
+      w.addPing(t->pos, 80, 230, 100);
+      Audio::play(issuedDropOff ? SfxType::OrderGather : SfxType::OrderMove);
+    } else {
+      issueGroupMove(w, us, wp, false, false);
+      w.addPing(wp, 80, 230, 100);
+      Audio::play(SfxType::OrderMove);
+    }
+    return;
+  }
+
+  if (!prods.empty()) {
+    for (auto* b : prods) {
+      w.setRallyPoint(*b, wp, t);
+    }
+    w.addPing(t ? t->pos : wp, 70, 220, 255);
+    Audio::play(SfxType::OrderRally);
+  }
+}
+
+void commandAttackMove(World& w, const UIState& ui, Vec2 wp, bool append) {
+  std::vector<Entity*> us;
+  for (int id : ui.sel) {
+    Entity* e = w.get(id);
+    if (e && e->alive && e->team == 0 && !isStructure(*e)) us.push_back(e);
+  }
+  if (us.empty()) return;
+
+  Entity* t = pickWorld(w, wp);
+  if (!append && t && t->team == 1) {
+    bool issuedAtk = false;
+    std::vector<Entity*> walkers;
+    for (auto* u : us) {
+      if (stats(u->kind).damage > 0.f) {
+        w.orderAttack(*u, t->id, false);
+        issuedAtk = true;
+      } else {
+        walkers.push_back(u);
+      }
+    }
+    issueGroupMove(w, walkers, wp, false, false);
+    w.addPing(t->pos, 255, 70, 60);
+    Audio::play(issuedAtk ? SfxType::OrderAttack : SfxType::OrderMove);
+    return;
+  }
+
+  issueGroupMove(w, us, wp, true, append);
+  w.addPing(wp, 255, 85, 65);
+  Audio::play(SfxType::OrderAttackMove);
+}
+
+bool hasWorkerSelected(const World& w, const UIState& ui) {
+  for (int id : ui.sel) {
+    const Entity* e = w.get(id);
+    if (e && e->alive && e->team == 0 && e->kind == Kind::Worker) return true;
+  }
+  return false;
+}
+
+bool hasCombatSelected(const World& w, const UIState& ui) {
+  for (int id : ui.sel) {
+    const Entity* e = w.get(id);
+    if (e && e->alive && e->team == 0 &&
+        !isStructure(*e) && stats(e->kind).damage > 0.f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool hasProducerSelected(const World& w, const UIState& ui) {
+  for (int id : ui.sel) {
+    const Entity* e = w.get(id);
+    if (e && e->alive && e->team == 0 && isProducer(*e) &&
+        e->bld.progress >= 1.f && !e->bld.deconstructing && !e->bld.selfDestructing) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool hasHallSelected(const World& w, const UIState& ui) {
+  for (int id : ui.sel) {
+    const Entity* e = w.get(id);
+    if (e && e->alive && e->team == 0 && e->kind == Kind::Hall &&
+        e->bld.progress >= 1.f && !e->bld.deconstructing && !e->bld.selfDestructing) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool hasBarracksSelected(const World& w, const UIState& ui) {
+  for (int id : ui.sel) {
+    const Entity* e = w.get(id);
+    if (e && e->alive && e->team == 0 && e->kind == Kind::Barracks &&
+        e->bld.progress >= 1.f && !e->bld.deconstructing && !e->bld.selfDestructing) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool hasUnderConstructionSelected(const World& w, const UIState& ui) {
+  for (int id : ui.sel) {
+    const Entity* e = w.get(id);
+    if (e && e->alive && e->team == 0 && isOwnedStructure(*e) &&
+        e->bld.progress < 1.f && !e->bld.deconstructing && !e->bld.selfDestructing) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool hasDeconstructibleSelected(const World& w, const UIState& ui) {
+  for (int id : ui.sel) {
+    const Entity* e = w.get(id);
+    if (e && e->alive && e->team == 0 && isOwnedStructure(*e) &&
+        e->bld.progress >= 1.f && !e->bld.deconstructing && !e->bld.selfDestructing) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool hasDeconstructingSelected(const World& w, const UIState& ui) {
+  for (int id : ui.sel) {
+    const Entity* e = w.get(id);
+    if (e && e->alive && e->team == 0 && isOwnedStructure(*e) &&
+        e->bld.deconstructing && !e->bld.selfDestructing) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool hasSelfDestructibleSelected(const World& w, const UIState& ui) {
+  for (int id : ui.sel) {
+    const Entity* e = w.get(id);
+    if (e && e->alive && e->team == 0 && isOwnedStructure(*e) &&
+        !e->bld.selfDestructing) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool hasSelfDestructingSelected(const World& w, const UIState& ui) {
+  for (int id : ui.sel) {
+    const Entity* e = w.get(id);
+    if (e && e->alive && e->team == 0 && isOwnedStructure(*e) &&
+        e->bld.selfDestructing) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void cancelSelectedBuildings(World& w, UIState& ui) {
+  std::vector<int> ids = ui.sel;
+  bool canceled = false;
+  for (int id : ids) {
+    Entity* b = w.get(id);
+    if (!b || !b->alive || b->team != 0 || !isOwnedStructure(*b) ||
+        b->bld.progress >= 1.f || b->bld.deconstructing || b->bld.selfDestructing) {
+      continue;
+    }
+    Vec2 pos = b->pos;
+    if (w.cancelBuild(*b)) {
+      w.addPing(pos, 255, 170, 60);
+      canceled = true;
+    }
+  }
+  if (canceled) {
+    pruneSelection(w, ui);
+  }
+}
+
+int countIdleWorkers(const World& w) {
+  int c = 0;
+  for (int id : w.unitIds) {
+    const Entity* e = w.get(id);
+    if (e && e->alive && e->team == 0 && e->kind == Kind::Worker && e->order == Order::None) {
+      c++;
+    }
+  }
+  return c;
+}
+
+void zoomAt(UIState& ui, float factor, int anchorX, int anchorY) {
+  float oldZoom = ui.zoom;
+  float newZoom = std::clamp(oldZoom * factor, UIState::ZOOM_MIN, UIState::ZOOM_MAX);
+  if (std::abs(newZoom - oldZoom) < 0.0001f) return;
+
+  Vec2 worldAnchor{anchorX / oldZoom + ui.cam.x, anchorY / oldZoom + ui.cam.y};
+  ui.zoom = newZoom;
+  ui.cam.x = worldAnchor.x - anchorX / newZoom;
+  ui.cam.y = worldAnchor.y - anchorY / newZoom;
+  ui.clampCam();
+}
+
+void resetZoom(UIState& ui) {
+  zoomAt(ui, 1.f / ui.zoom, SCREEN_W / 2, SCREEN_H / 2);
+}
+
+void centerCameraOn(UIState& ui, Vec2 worldPos) {
+  ui.cam = {worldPos.x - (SCREEN_W * 0.5f) / ui.zoom,
+            worldPos.y - (SCREEN_H * 0.5f) / ui.zoom};
+  ui.clampCam();
+}
+
+void selectNextIdleWorker(const World& w, UIState& ui) {
+  std::vector<int> idle;
+  for (int id : w.unitIds) {
+    const Entity* e = w.get(id);
+    if (e && e->alive && e->team == 0 && e->kind == Kind::Worker && e->order == Order::None) {
+      idle.push_back(id);
+    }
+  }
+  if (idle.empty()) {
+    Audio::play(SfxType::Error);
+    return;
+  }
+
+  int currentId = ui.lastIdleWorkerId;
+  if (ui.sel.size() == 1 && std::find(idle.begin(), idle.end(), ui.sel[0]) != idle.end()) {
+    currentId = ui.sel[0];
+  }
+
+  int chosen = idle[0];
+  for (size_t i = 0; i < idle.size(); i++) {
+    if (idle[i] == currentId) {
+      chosen = idle[(i + 1) % idle.size()];
+      break;
+    }
+  }
+
+  ui.sel = {chosen};
+  ui.lastIdleWorkerId = chosen;
+  ui.placing = false;
+  ui.attackMoveMode = false;
+  clearRightDrag(ui);
+  if (const Entity* e = w.get(chosen)) {
+    centerCameraOn(ui, e->pos);
+  }
+  Audio::play(SfxType::IdleWorker);
+}
+
+void assignControlGroup(const World& w, UIState& ui, int groupIdx) {
+  if (groupIdx < 0 || groupIdx >= static_cast<int>(ui.groups.size())) return;
+
+  std::vector<int> picked;
+  picked.reserve(ui.sel.size());
+  for (int id : ui.sel) {
+    const Entity* e = w.get(id);
+    if (!e || !e->alive || e->team != 0 || isStructure(*e)) continue;
+    if (std::find(picked.begin(), picked.end(), id) == picked.end()) {
+      picked.push_back(id);
+    }
+  }
+  if (picked.empty()) {
+    Audio::play(SfxType::Error);
+    return;
+  }
+
+  for (auto& grp : ui.groups) {
+    grp.erase(std::remove_if(grp.begin(), grp.end(), [&](int id) {
+                return std::find(picked.begin(), picked.end(), id) != picked.end();
+              }),
+              grp.end());
+  }
+
+  ui.groups[groupIdx] = std::move(picked);
+  ui.lastGroupKey = groupIdx;
+  ui.lastGroupTime = 0;
+  Audio::play(SfxType::GroupAssign);
+}
+
+bool unassignControlGroups(UIState& ui) {
+  if (ui.sel.empty()) return false;
+  bool removed = false;
+  for (size_t g = 0; g < ui.groups.size(); g++) {
+    auto& grp = ui.groups[g];
+    size_t before = grp.size();
+    grp.erase(std::remove_if(grp.begin(), grp.end(), [&](int id) {
+                return std::find(ui.sel.begin(), ui.sel.end(), id) != ui.sel.end();
+              }),
+              grp.end());
+    if (grp.size() < before) removed = true;
+    if (grp.empty() && ui.lastGroupKey == static_cast<int>(g)) {
+      ui.lastGroupKey = -1;
+      ui.lastGroupTime = 0;
+    }
+  }
+  return removed;
+}
+
+int unitControlGroup(const UIState& ui, int entityId) {
+  for (size_t g = 0; g < ui.groups.size(); g++) {
+    const auto& grp = ui.groups[g];
+    if (std::find(grp.begin(), grp.end(), entityId) != grp.end()) {
+      return static_cast<int>(g);
+    }
+  }
+  return -1;
+}
+
+void selectControlGroup(const World& w, UIState& ui, int groupIdx) {
+  if (groupIdx < 0 || groupIdx >= static_cast<int>(ui.groups.size())) return;
+  auto& grp = ui.groups[groupIdx];
+  grp.erase(std::remove_if(grp.begin(), grp.end(), [&](int id) {
+              const Entity* e = w.get(id);
+              return !e || !e->alive || e->team != 0 || isStructure(*e);
+            }),
+            grp.end());
+  if (grp.empty()) return;
+
+  ui.sel = grp;
+  ui.placing = false;
+  ui.attackMoveMode = false;
+  clearRightDrag(ui);
+
+  uint32_t now = SDL_GetTicks();
+  bool doubleTap = (ui.lastGroupKey == groupIdx) && (now - ui.lastGroupTime <= 380u);
+  Audio::play(SfxType::Select, 0.9f, doubleTap ? 1.14f : 1.f);
+
+  if (doubleTap) {
+    Vec2 avg{0.f, 0.f};
+    int cnt = 0;
+    for (int id : grp) {
+      if (const Entity* e = w.get(id)) {
+        avg = avg + e->pos;
+        cnt++;
+      }
+    }
+    if (cnt > 0) centerCameraOn(ui, avg * (1.f / static_cast<float>(cnt)));
+    ui.lastGroupTime = 0;
+  } else {
+    ui.lastGroupKey = groupIdx;
+    ui.lastGroupTime = now;
+  }
+}
+
+void trainSelected(World& w, const UIState& ui) {
+  int started = 0;
+  int producers = 0;
+  for (int id : ui.sel) {
+    if (Entity* e = w.get(id)) {
+      if (e->team == 0 && isProducer(*e) &&
+          e->bld.progress >= 1.f && !e->bld.deconstructing && !e->bld.selfDestructing) {
+        producers++;
+        if (w.train(*e)) started++;
+      }
+    }
+  }
+  if (started > 0) Audio::play(SfxType::TrainStart);
+  else if (producers > 0) Audio::play(SfxType::Error);
+}
+
+void trainScoutSelected(World& w, const UIState& ui) {
+  int started = 0;
+  int halls = 0;
+  for (int id : ui.sel) {
+    if (Entity* e = w.get(id)) {
+      if (e->team == 0 && e->kind == Kind::Hall &&
+          e->bld.progress >= 1.f && !e->bld.deconstructing && !e->bld.selfDestructing) {
+        halls++;
+        if (w.train(*e, Kind::Scout)) started++;
+      }
+    }
+  }
+  if (started > 0) Audio::play(SfxType::TrainStart);
+  else if (halls > 0) Audio::play(SfxType::Error);
+}
+
+void trainWarriorSelected(World& w, const UIState& ui) {
+  int started = 0;
+  int barracks = 0;
+  for (int id : ui.sel) {
+    if (Entity* e = w.get(id)) {
+      if (e->team == 0 && e->kind == Kind::Barracks &&
+          e->bld.progress >= 1.f && !e->bld.deconstructing && !e->bld.selfDestructing) {
+        barracks++;
+        if (w.train(*e, Kind::Warrior)) started++;
+      }
+    }
+  }
+  if (started > 0) Audio::play(SfxType::TrainStart);
+  else if (barracks > 0) Audio::play(SfxType::Error);
+}
+
+void trainKindSelected(World& w, const UIState& ui, Kind k) {
+  int started=0, producers=0;
+  for(int id:ui.sel) if(Entity* e=w.get(id)) {
+    if(e->team==0 && isProducer(*e) && e->bld.progress>=1.f && !e->bld.deconstructing && !e->bld.selfDestructing) {
+      producers++;
+      if(w.train(*e,k)) started++;
+    }
+  }
+  if(started>0) Audio::play(SfxType::TrainStart); else if(producers>0) Audio::play(SfxType::Error);
+}
+
+void placeAtMouse(World& w, UIState& ui) {
+  int n = stats(ui.placeKind).tiles;
+  Vec2 wp = ui.s2w(ui.mx, ui.my);
+  int tx = tileOf(wp.x) - n / 2;
+  int ty = tileOf(wp.y) - n / 2;
+  if (Entity* b = w.tryPlace(0, ui.placeKind, tx, ty)) {
+    ui.placing = false;
+    for (int id : ui.sel) {
+      Entity* u = w.get(id);
+      if (u && u->alive && u->team == 0 && u->kind == Kind::Worker) {
+        w.orderBuild(*u, b->id);
+      }
+    }
+    w.addPing(b->pos, 255, 190, 60);
+    Audio::play(SfxType::PlaceBuilding);
+  } else {
+    Audio::play(SfxType::Error);
+  }
+}
+
+void pruneSelection(const World& w, UIState& ui) {
+  auto isDead = [&](int id) {
+    const Entity* e = w.get(id);
+    return !e || !e->alive;
+  };
+  ui.sel.erase(std::remove_if(ui.sel.begin(), ui.sel.end(), isDead), ui.sel.end());
+  for (auto& grp : ui.groups) {
+    grp.erase(std::remove_if(grp.begin(), grp.end(), isDead), grp.end());
+  }
+  if (w.state != 0) {
+    ui.dragging = false;
+    ui.placing = false;
+    ui.attackMoveMode = false;
+    clearRightDrag(ui);
+  }
+  if (ui.attackMoveMode && !hasCombatSelected(w, ui)) {
+    ui.attackMoveMode = false;
+    if (ui.rdragAttackMove) clearRightDrag(ui);
+  }
+  if (ui.rdragPending && !hasUnitSelected(w, ui)) {
+    clearRightDrag(ui);
+  }
+}
+
+void centerCameraOnHall(const World& w, UIState& ui, int team) {
+  for (int id : w.buildingIds) {
+    const Entity* e = w.get(id);
+    if (e && e->alive && e->team == team && e->kind == Kind::Hall) {
+      centerCameraOn(ui, e->pos);
+      return;
+    }
+  }
+}
+
+void resetForNewGame(const World& w, UIState& ui) {
+  ui.sel.clear();
+  for (auto& grp : ui.groups) grp.clear();
+  ui.zoom = 1.f;
+  ui.placing = false;
+  ui.attackMoveMode = false;
+  ui.dragging = false;
+  clearRightDrag(ui);
+  ui.lastIdleWorkerId = -1;
+  ui.lastGroupKey = -1;
+  ui.lastGroupTime = 0;
+  ui.lastClickTime = 0;
+  ui.lastClickId = -1;
+  centerCameraOnHall(w, ui, 0);
+}
+
+void updateCamera(UIState& ui, float dt) {
+  if (ui.screen != ScreenState::Playing) return;
+  const Uint8* ks = SDL_GetKeyboardState(nullptr);
+  const bool ctrl = ks[SDL_SCANCODE_LCTRL] || ks[SDL_SCANCODE_RCTRL];
+  const SDL_Scancode cameraLeft = SDL_GetScancodeFromKey(SDLK_a);
+  float speed = CAMERA_SPEED / ui.zoom;
+  if (ks[SDL_SCANCODE_LEFT] ||
+      (!ctrl && cameraLeft != SDL_SCANCODE_UNKNOWN && ks[cameraLeft])) {
+    ui.cam.x -= speed * dt;
+  }
+  if (ks[SDL_SCANCODE_RIGHT] || (!ctrl && ks[SDL_SCANCODE_D])) ui.cam.x += speed * dt;
+  if (ks[SDL_SCANCODE_UP]    || (!ctrl && ks[SDL_SCANCODE_W])) ui.cam.y -= speed * dt;
+  if (ks[SDL_SCANCODE_DOWN]  || (!ctrl && ks[SDL_SCANCODE_S])) ui.cam.y += speed * dt;
+  ui.clampCam();
+}
+
+void handleAction(UIAction action, int payload, World& w, UIState& ui,
+                  SDL_Window* window, bool& running) {
+  switch (action) {
+    case UIAction::StartGame:
+    case UIAction::RestartGame:
+      Audio::play(SfxType::UIButton);
+      w.reset();
+      resetForNewGame(w, ui);
+      ui.screen = ScreenState::Playing;
+      break;
+    case UIAction::ResumeGame:
+      Audio::play(SfxType::UIButton);
+      ui.screen = ScreenState::Playing;
+      break;
+    case UIAction::OpenPause:
+      ui.placing = false;
+      ui.attackMoveMode = false;
+      ui.dragging = false;
+      clearRightDrag(ui);
+      ui.screen = ScreenState::Paused;
+      Audio::play(SfxType::PauseToggle);
+      break;
+    case UIAction::MainMenu:
+      Audio::play(SfxType::UIButton);
+      w.reset();
+      resetForNewGame(w, ui);
+      ui.screen = ScreenState::MainMenu;
+      break;
+    case UIAction::QuitGame:
+      running = false;
+      break;
+    case UIAction::ToggleLanguage:
+      ui.language = ui.language == Language::French ? Language::English : Language::French;
+      Audio::play(SfxType::UIButton);
+      break;
+    case UIAction::ToggleFullscreen: {
+      if (toggleFullscreen(window, ui)) {
+        Audio::play(SfxType::UIButton);
+      }
+      break;
+    }
+    case UIAction::PlaceFarm:
+      Audio::play(SfxType::UIButton);
+      ui.attackMoveMode = false;
+      clearRightDrag(ui);
+      ui.placing = true;
+      ui.placeKind = Kind::Farm;
+      break;
+    case UIAction::PlaceDepot:
+      Audio::play(SfxType::UIButton);
+      ui.attackMoveMode = false;
+      clearRightDrag(ui);
+      ui.placing = true;
+      ui.placeKind = Kind::Depot;
+      break;
+    case UIAction::PlaceBarracks:
+      Audio::play(SfxType::UIButton);
+      ui.attackMoveMode = false;
+      clearRightDrag(ui);
+      ui.placing = true;
+      ui.placeKind = Kind::Barracks;
+      break;
+    case UIAction::PlaceHall:
+      Audio::play(SfxType::UIButton);
+      ui.attackMoveMode = false;
+      ui.repairMode = false;
+      clearRightDrag(ui);
+      ui.placing = true;
+      ui.placeKind = Kind::Hall;
+      break;
+    case UIAction::RepairMode:
+      if (hasWorkerSelected(w, ui)) {
+        ui.placing = false;
+        ui.attackMoveMode = false;
+        clearRightDrag(ui);
+        ui.repairMode = !ui.repairMode;
+        Audio::play(SfxType::UIButton);
+      }
+      break;
+    case UIAction::AdvanceTech2:
+      if (ui.sel.size() == 1) {
+        if (Entity* b = w.get(ui.sel[0])) w.startTech2(b->team);
+      }
+      break;
+    case UIAction::TrainUnit:
+      trainSelected(w, ui);
+      break;
+    case UIAction::TrainScout:
+      trainScoutSelected(w, ui);
+      break;
+    case UIAction::TrainWarrior:
+      trainWarriorSelected(w, ui);
+      break;
+    case UIAction::AttackMoveMode:
+      if (hasCombatSelected(w, ui)) {
+        ui.placing = false;
+        clearRightDrag(ui);
+        ui.attackMoveMode = !ui.attackMoveMode;
+        Audio::play(SfxType::UIButton);
+      }
+      break;
+    case UIAction::SelectIdleWorker:
+      selectNextIdleWorker(w, ui);
+      break;
+    case UIAction::SelectControlGroup:
+      selectControlGroup(w, ui, payload);
+      break;
+    case UIAction::CancelQueue:
+      if (ui.sel.size() == 1 && payload >= 0) {
+        if (Entity* b = w.get(ui.sel[0])) {
+          if (b->team == 0 && w.cancelTrain(*b, static_cast<size_t>(payload))) {
+            w.addPing(b->pos, 255, 170, 60);
+          }
+        }
+      }
+      break;
+    case UIAction::CancelBuild:
+      cancelSelectedBuildings(w, ui);
+      break;
+    case UIAction::DeconstructBuild:
+      deconstructSelectedBuildings(w, ui);
+      break;
+    case UIAction::CancelDeconstruct:
+      cancelDeconstructSelectedBuildings(w, ui);
+      break;
+    case UIAction::SelfDestructBuild:
+      selfDestructSelectedBuildings(w, ui);
+      break;
+    case UIAction::CancelSelfDestruct:
+      cancelSelfDestructSelectedBuildings(w, ui);
+      break;
+    case UIAction::ResetZoom:
+      resetZoom(ui);
+      Audio::play(SfxType::UIButton);
+      break;
+    case UIAction::ToggleMute:
+      Audio::toggleMute();
+      if (!Audio::isMuted()) Audio::play(SfxType::UIButton);
+      break;
+    case UIAction::VolumeDown:
+      Audio::stepVolume(-0.1f);
+      Audio::play(SfxType::UIButton);
+      break;
+    case UIAction::VolumeUp:
+      Audio::stepVolume(0.1f);
+      Audio::play(SfxType::UIButton);
+      break;
+    case UIAction::None:
+      break;
+  }
+}
+
+void handleKeyDown(const SDL_KeyboardEvent& kev, World& w, UIState& ui) {
+  SDL_Keycode key = kev.keysym.sym;
+  SDL_Scancode sc = kev.keysym.scancode;
+
+  if (key == SDLK_ESCAPE) {
+    if (ui.screen == ScreenState::Playing) {
+      if (ui.rdragPending || ui.rdragActive) {
+        clearRightDrag(ui);
+        Audio::play(SfxType::UIButton);
+      } else if (ui.repairMode) {
+        ui.repairMode = false;
+        Audio::play(SfxType::UIButton);
+      } else if (ui.placing) {
+        ui.placing = false;
+        Audio::play(SfxType::UIButton);
+      } else if (ui.attackMoveMode) {
+        ui.attackMoveMode = false;
+        Audio::play(SfxType::UIButton);
+      } else {
+        ui.dragging = false;
+        ui.screen = ScreenState::Paused;
+        Audio::play(SfxType::PauseToggle);
+      }
+    } else if (ui.screen == ScreenState::Paused) {
+      ui.screen = ScreenState::Playing;
+      Audio::play(SfxType::PauseToggle);
+    }
+    return;
+  }
+
+  if (!kev.repeat && key == SDLK_m) {
+    Audio::toggleMute();
+    if (!Audio::isMuted()) Audio::play(SfxType::UIButton);
+    return;
+  }
+
+  if (ui.screen != ScreenState::Playing || w.state != 0) return;
+
+  if (sc == SDL_SCANCODE_KP_PLUS || key == SDLK_PLUS || key == SDLK_EQUALS) {
+    zoomAt(ui, UIState::ZOOM_STEP, SCREEN_W / 2, SCREEN_H / 2);
+    return;
+  }
+  if (sc == SDL_SCANCODE_KP_MINUS || key == SDLK_MINUS) {
+    zoomAt(ui, 1.f / UIState::ZOOM_STEP, SCREEN_W / 2, SCREEN_H / 2);
+    return;
+  }
+  if (sc == SDL_SCANCODE_KP_0) {
+    resetZoom(ui);
+    Audio::play(SfxType::UIButton);
+    return;
+  }
+
+  const bool ctrl = (kev.keysym.mod & KMOD_CTRL) != 0;
+
+  if (!kev.repeat) {
+    if (key == SDLK_TAB) {
+      selectNextIdleWorker(w, ui);
+      return;
+    }
+
+    if (ctrl && (sc == SDL_SCANCODE_GRAVE || key == 0xB2)) {
+      if (unassignControlGroups(ui)) Audio::play(SfxType::GroupClear);
+      return;
+    }
+
+    if (ctrl && sc == SDL_SCANCODE_D) {
+      if (hasSelfDestructibleSelected(w, ui)) {
+        selfDestructSelectedBuildings(w, ui);
+      }
+      return;
+    }
+
+    int groupIdx = -1;
+    if (sc == SDL_SCANCODE_1 || sc == SDL_SCANCODE_KP_1) groupIdx = 0;
+    else if (sc == SDL_SCANCODE_2 || sc == SDL_SCANCODE_KP_2) groupIdx = 1;
+    else if (sc == SDL_SCANCODE_3 || sc == SDL_SCANCODE_KP_3) groupIdx = 2;
+
+    if (groupIdx >= 0) {
+      if (ctrl) {
+        assignControlGroup(w, ui, groupIdx);
+      } else {
+        selectControlGroup(w, ui, groupIdx);
+      }
+      return;
+    }
+  }
+
+  if (ctrl) return;
+
+  bool hasCombat = hasCombatSelected(w, ui);
+  bool hasWorkers = hasWorkerSelected(w, ui);
+
+  if (!kev.repeat && sc == SDL_SCANCODE_F) {
+    if (hasCombat) {
+      ui.placing = false; ui.repairMode=false; clearRightDrag(ui); ui.attackMoveMode = true;
+      Audio::play(SfxType::UIButton); return;
+    }
+    if (hasWorkers) {
+      ui.attackMoveMode=false; ui.repairMode=false; clearRightDrag(ui); ui.placing=true; ui.placeKind=Kind::Farm;
+      Audio::play(SfxType::UIButton); return;
+    }
+  }
+
+  if (hasWorkers && !hasProducerSelected(w, ui)) {
+    if (!kev.repeat && sc == SDL_SCANCODE_E) { ui.attackMoveMode=false;ui.repairMode=false;clearRightDrag(ui);ui.placing=true; ui.placeKind=Kind::Depot; Audio::play(SfxType::UIButton); }
+    else if (!kev.repeat && sc == SDL_SCANCODE_B) { ui.attackMoveMode=false;ui.repairMode=false;clearRightDrag(ui);ui.placing=true; ui.placeKind=Kind::Barracks; Audio::play(SfxType::UIButton); }
+    else if (!kev.repeat && sc == SDL_SCANCODE_H) { ui.attackMoveMode=false;ui.repairMode=false;clearRightDrag(ui);ui.placing=true; ui.placeKind=Kind::Hall; Audio::play(SfxType::UIButton); }
+    else if (!kev.repeat && sc == SDL_SCANCODE_T) { ui.attackMoveMode=false;ui.repairMode=false;clearRightDrag(ui);ui.placing=true; ui.placeKind=Kind::WatchTower; Audio::play(SfxType::UIButton); }
+    else if (!kev.repeat && sc == SDL_SCANCODE_Y && w.teamTech[0]>=2) { ui.attackMoveMode=false;ui.repairMode=false;clearRightDrag(ui);ui.placing=true; ui.placeKind=Kind::Stable; Audio::play(SfxType::UIButton); }
+    else if (!kev.repeat && sc == SDL_SCANCODE_N && w.teamTech[0]>=2) { ui.attackMoveMode=false;ui.repairMode=false;clearRightDrag(ui);ui.placing=true; ui.placeKind=Kind::Foundry; Audio::play(SfxType::UIButton); }
+  }
+
+  if (!kev.repeat && sc == SDL_SCANCODE_Q && (hasHallSelected(w, ui) || hasBarracksSelected(w, ui))) trainSelected(w, ui);
+  if (!kev.repeat && sc == SDL_SCANCODE_E && !hasWorkers) {
+    if (hasHallSelected(w, ui)) trainScoutSelected(w, ui);
+    if (hasBarracksSelected(w, ui)) trainKindSelected(w, ui, w.teamTech[0]>=2 ? Kind::Warrior : Kind::Archer);
+  }
+  if (!kev.repeat && sc == SDL_SCANCODE_C && hasBarracksSelected(w, ui)) trainKindSelected(w,ui,Kind::Militia);
+  if (!kev.repeat && sc == SDL_SCANCODE_V && hasBarracksSelected(w, ui)) trainKindSelected(w,ui,Kind::Pikeman);
+  if (!kev.repeat && sc == SDL_SCANCODE_T && hasBarracksSelected(w, ui) && w.teamTech[0]>=2) trainKindSelected(w,ui,Kind::Musketeer);
+  if (!kev.repeat && sc == SDL_SCANCODE_B && hasBarracksSelected(w, ui) && w.teamTech[0]>=2) trainKindSelected(w,ui,Kind::Skirmisher);
+  if (!kev.repeat && sc == SDL_SCANCODE_Q) {
+    bool started=false, failed=false;
+    for(int id:ui.sel) if(Entity* b=w.get(id)){
+      if(b->kind==Kind::Stable){if(w.train(*b,Kind::Hussar))started=true;else failed=true;}
+      if(b->kind==Kind::Foundry){if(w.train(*b,Kind::Grenadier))started=true;else failed=true;}
+    }
+    if(started)Audio::play(SfxType::TrainStart);else if(failed)Audio::play(SfxType::Error);
+  }
+  if (!kev.repeat && sc == SDL_SCANCODE_E) {
+    bool started=false, failed=false;
+    for(int id:ui.sel) if(Entity* b=w.get(id)){
+      if(b->kind==Kind::Stable){if(w.train(*b,Kind::Dragoon))started=true;else failed=true;}
+      if(b->kind==Kind::Foundry){if(w.train(*b,Kind::Falconet))started=true;else failed=true;}
+    }
+    if(started)Audio::play(SfxType::TrainStart);else if(failed)Audio::play(SfxType::Error);
+  }
+
+  if (!kev.repeat && sc == SDL_SCANCODE_G) {
+    if (ui.sel.size()==1) if(Entity* b=w.get(ui.sel[0])) {
+      if(b->kind==Kind::Hall) w.startTech2(b->team);
+      else if(b->kind==Kind::Barracks) w.startBarracksUpgrade(*b);
+      else if(b->kind==Kind::WatchTower) w.startTowerUpgrade(*b);
+    }
+  }
+
+  if (!kev.repeat && sc == SDL_SCANCODE_V && hasWorkers) {
+    ui.placing = false;
+    ui.attackMoveMode = false;
+    clearRightDrag(ui);
+    ui.repairMode = !ui.repairMode;
+    Audio::play(SfxType::UIButton);
+  }
+
+  if (!kev.repeat && sc == SDL_SCANCODE_R &&
+      !hasUnitSelected(w, ui) && hasDeconstructibleSelected(w, ui)) {
+    deconstructSelectedBuildings(w, ui);
+  }
+
+  if (!kev.repeat && (sc == SDL_SCANCODE_X || sc == SDL_SCANCODE_DELETE)) {
+    if (ui.sel.size()==1) if(Entity* b=w.get(ui.sel[0])) if(b->bld.upgrading) w.cancelBuildingUpgrade(*b);
+    if (hasHallSelected(w,ui) && ui.sel.size()==1) w.cancelTech2(0);
+    if (hasSelfDestructingSelected(w, ui)) {
+      cancelSelfDestructSelectedBuildings(w, ui);
+    } else if (hasDeconstructingSelected(w, ui)) {
+      cancelDeconstructSelectedBuildings(w, ui);
+    } else if (hasUnderConstructionSelected(w, ui)) {
+      cancelSelectedBuildings(w, ui);
+    }
+  }
+}
+
+void handleMouseDown(const SDL_MouseButtonEvent& ev, World& w, UIState& ui,
+                     SDL_Window* window, bool& running) {
+  ui.mx = ev.x;
+  ui.my = ev.y;
+
+  if (ev.button == SDL_BUTTON_LEFT) {
+    // Clic gauche pendant un tracé clic droit : annule la formation sans lancer de sélection.
+    if (ui.rdragPending || ui.rdragActive) {
+      if (!ui.rdragAttackMove) {
+        clearRightDrag(ui);
+        Audio::play(SfxType::UIButton);
+      }
+      return;
+    }
+
+    UIAction act = UIAction::None;
+    int payload = -1;
+    bool enabled = false;
+    if (Renderer::hitTestButtons(w, ui, ev.x, ev.y, act, payload, enabled)) {
+      if (enabled) handleAction(act, payload, w, ui, window, running);
+      else Audio::play(SfxType::Error);
+      return;
+    }
+    if (ui.screen == ScreenState::Playing &&
+        ((ev.x >= 8 && ev.x < 683 && ev.y >= 8 && ev.y < 48) ||
+         (!ui.sel.empty() && ev.x >= 8 && ev.x < 654 &&
+          ev.y >= SCREEN_H - 98 && ev.y < SCREEN_H - 8))) {
+      return;
+    }
+    if (ui.screen != ScreenState::Playing || w.state != 0) return;
+
+    int mx0 = 0, my0 = 0;
+    bool inMini = isInMinimap(ev.x, ev.y, mx0, my0);
+
+    if (ui.attackMoveMode) {
+      bool shift = isShiftDown();
+      if (inMini) {
+        commandAttackMove(w, ui, minimapToWorld(ev.x, ev.y, mx0, my0), shift);
+        if (!shift) ui.attackMoveMode = false;
+        return;
+      }
+      if (hasUnitSelected(w, ui)) {
+        ui.rdragPending = true;
+        ui.rdragActive = false;
+        ui.rdragAttackMove = true;
+        ui.rdragStartSX = ev.x;
+        ui.rdragStartSY = ev.y;
+        ui.rdragPoints.clear();
+        ui.rdragPoints.push_back(ui.s2w(ev.x, ev.y));
+        return;
+      }
+      if (!shift) ui.attackMoveMode = false;
+      return;
+    }
+
+    if (inMini) {
+      Vec2 wp = minimapToWorld(ev.x, ev.y, mx0, my0);
+      centerCameraOn(ui, wp);
+      return;
+    }
+    if (ui.repairMode) {
+      Vec2 wp = ui.s2w(ev.x, ev.y);
+      Entity* t = pickWorld(w, wp);
+      if (t && t->alive && t->team == 0 && isOwnedStructure(*t) && t->bld.progress >= 1.f) {
+        int issued = 0;
+        for (int id : ui.sel) {
+          if (Entity* u = w.get(id)) {
+            if (u->alive && u->team == 0 && u->kind == Kind::Worker) {
+              if (w.orderRepair(*u, t->id)) issued++;
+            }
+          }
+        }
+        if (issued > 0) {
+          w.addPing(t->pos, 120, 255, 120);
+          Audio::play(SfxType::OrderBuild);
+        } else {
+          Audio::play(SfxType::Error);
+        }
+      } else {
+        Audio::play(SfxType::Error);
+      }
+      ui.repairMode = false;
+      return;
+    }
+    if (ui.placing) {
+      placeAtMouse(w, ui);
+      return;
+    }
+
+    const float qmx = ev.x / ui.zoom;
+    const float qmy = ev.y / ui.zoom;
+    for (int id : w.buildingIds) {
+      Entity* b = w.get(id);
+      if (!b || !b->alive || b->team != 0 || !isProducer(*b) || b->bld.queue.empty()) continue;
+      for (size_t q = 0; q < b->bld.queue.size(); q++) {
+        SDL_Rect qr = Renderer::worldQueueRect(*b, q, ui);
+        if (qmx >= qr.x && qmx < qr.x + qr.w && qmy >= qr.y && qmy < qr.y + qr.h) {
+          if (w.cancelTrain(*b, q)) {
+            w.addPing(b->pos, 255, 170, 60);
+          }
+          return;
+        }
+      }
+    }
+
+    ui.dragging = true;
+    ui.dragX = ev.x;
+    ui.dragY = ev.y;
+  } else if (ev.button == SDL_BUTTON_RIGHT) {
+    if (ui.screen != ScreenState::Playing || w.state != 0) return;
+    if ((ev.x >= 8 && ev.x < 683 && ev.y >= 8 && ev.y < 48) ||
+        (!ui.sel.empty() && ev.x >= 8 && ev.x < 654 &&
+         ev.y >= SCREEN_H - 98 && ev.y < SCREEN_H - 8)) {
+      return;
+    }
+    if (ui.rdragPending && ui.rdragAttackMove) {
+      clearRightDrag(ui);
+      ui.attackMoveMode = false;
+      Audio::play(SfxType::UIButton);
+      return;
+    }
+    if (ui.placing) {
+      ui.placing = false;
+      Audio::play(SfxType::UIButton);
+      return;
+    }
+    if (ui.attackMoveMode) {
+      ui.attackMoveMode = false;
+      Audio::play(SfxType::UIButton);
+      return;
+    }
+
+    int mx0 = 0, my0 = 0;
+    if (isInMinimap(ev.x, ev.y, mx0, my0)) {
+      command(w, ui, minimapToWorld(ev.x, ev.y, mx0, my0), isShiftDown());
+      return;
+    }
+
+    if (hasUnitSelected(w, ui)) {
+      ui.rdragPending = true;
+      ui.rdragActive = false;
+      ui.rdragAttackMove = false;
+      ui.rdragStartSX = ev.x;
+      ui.rdragStartSY = ev.y;
+      ui.rdragPoints.clear();
+      ui.rdragPoints.push_back(ui.s2w(ev.x, ev.y));
+    } else {
+      command(w, ui, ui.s2w(ev.x, ev.y), isShiftDown());
+    }
+  }
+}
+
+void handleMouseUp(const SDL_MouseButtonEvent& ev, World& w, UIState& ui) {
+  ui.mx = ev.x;
+  ui.my = ev.y;
+
+  if (ev.button == SDL_BUTTON_LEFT && ui.dragging) {
+    ui.dragging = false;
+    selectRect(w, ui, ui.dragX, ui.dragY, ev.x, ev.y);
+    return;
+  }
+
+  const bool finishAttackDrag = (ev.button == SDL_BUTTON_LEFT &&
+                                 ui.rdragPending && ui.rdragAttackMove);
+  const bool finishMoveDrag = (ev.button == SDL_BUTTON_RIGHT &&
+                               ui.rdragPending && !ui.rdragAttackMove);
+  if (!finishAttackDrag && !finishMoveDrag) return;
+
+  const bool wasActive = ui.rdragActive;
+  const bool isAtk = ui.rdragAttackMove;
+  const bool append = isShiftDown();
+  const Vec2 startWp = ui.rdragPoints.empty()
+                           ? ui.s2w(ui.rdragStartSX, ui.rdragStartSY)
+                           : ui.rdragPoints.front();
+
+  if (ui.screen == ScreenState::Playing && w.state == 0) {
+    if (wasActive && ui.rdragPoints.size() >= 2) {
+      std::vector<FormationSlotPreview> slots;
+      if (computeDrawLinePreview(w, ui, slots)) {
+        for (const auto& s : slots) {
+          Entity* u = w.get(s.unitId);
+          if (!u || !u->alive || u->team != 0) continue;
+          bool queueFlag = append && (u->order != Order::None);
+          if (isAtk) w.orderAttackMove(*u, s.dest, queueFlag);
+          else w.orderMove(*u, s.dest, queueFlag);
+        }
+        Vec2 mid = ui.rdragPoints[ui.rdragPoints.size() / 2];
+        if (isAtk) {
+          if (append) w.addPing(mid, 255, 115, 80);
+          else w.addPing(mid, 255, 85, 65);
+          Audio::play(SfxType::OrderAttackMove);
+        } else {
+          if (append) w.addPing(mid, 100, 245, 195);
+          else w.addPing(mid, 90, 245, 130);
+          Audio::play(SfxType::OrderMove);
+        }
+      }
+    } else {
+      if (isAtk) commandAttackMove(w, ui, startWp, append);
+      else command(w, ui, startWp, append);
+    }
+
+    if (isAtk && !append) {
+      ui.attackMoveMode = false;
+    }
+  }
+  clearRightDrag(ui);
+}
+
+void handleMouseMotion(int x, int y, UIState& ui) {
+  ui.mx = x;
+  ui.my = y;
+  if (!ui.rdragPending || ui.screen != ScreenState::Playing) return;
+
+  Vec2 wp = ui.s2w(x, y);
+  if (!ui.rdragActive) {
+    int sdx = x - ui.rdragStartSX;
+    int sdy = y - ui.rdragStartSY;
+    if (sdx * sdx + sdy * sdy < RDRAG_THRESHOLD_PX * RDRAG_THRESHOLD_PX) return;
+    ui.rdragActive = true;
+    if (ui.rdragPoints.empty() || dist2(wp, ui.rdragPoints.back()) > 0.25f) {
+      ui.rdragPoints.push_back(wp);
+    }
+    return;
+  }
+
+  float minSeg = std::clamp(6.f / ui.zoom, 3.f, 18.f);
+  if (ui.rdragPoints.size() < RDRAG_MAX_POINTS &&
+      dist2(wp, ui.rdragPoints.back()) >= minSeg * minSeg) {
+    ui.rdragPoints.push_back(wp);
+  }
+}
+
+void handleMouseWheel(const SDL_MouseWheelEvent& ev, UIState& ui) {
+  if (ui.screen != ScreenState::Playing) return;
+  int dy = ev.y;
+  if (ev.direction == SDL_MOUSEWHEEL_FLIPPED) dy = -dy;
+  if (dy == 0) return;
+
+  float factor = (dy > 0) ? UIState::ZOOM_STEP : (1.f / UIState::ZOOM_STEP);
+  for (int i = 0; i < std::abs(dy); i++) {
+    zoomAt(ui, factor, ui.mx, ui.my);
+  }
+}
+
+}  // namespace Input
+
+==================== C:\Users\Djahnis\Downloads\mini_rts\src\ui\Renderer.cpp ====================
+#include "ui/Audio.h"
+#include "ui/Font.h"
+#include "ui/Renderer.h"
+
+#include <algorithm>
+#include <cmath>
+#include <string>
+
+using namespace Balance;
+
+namespace {
+
+const char* tr(const UIState& ui, const char* french, const char* english) {
+  return ui.language == Language::English ? english : french;
+}
+
+std::string costLabel(const UIState& ui, const Cost& cost) {
+  std::string out;
+  auto append = [&](int value, const char* french, const char* english) {
+    if (value <= 0) return;
+    if (!out.empty()) out += " / ";
+    out += std::to_string(value) + " " + tr(ui, french, english);
+  };
+  append(cost.food, "NOURR.", "FOOD");
+  append(cost.wood, "BOIS", "WOOD");
+  append(cost.gold, "OR", "GOLD");
+  return out.empty() ? "0" : out;
+}
+
+void teamColor(int team, int& R, int& G, int& B) {
+  if (team == 0) { R = 70; G = 130; B = 255; }
+  else if (team == 1) { R = 235; G = 70; B = 60; }
+  else { R = 230; G = 200; B = 40; }
+}
+
+void drawButton(SDL_Renderer* r, const UIButton& b, int mx, int my) {
+  bool hover = b.hit(mx, my);
+  int bgR = 48, bgG = 58, bgB = 80;
+  int brR = 110, brG = 130, brB = 165;
+
+  if (!b.enabled) {
+    bgR = 35; bgG = 35; bgB = 40;
+    brR = 80; brG = 80; brB = 90;
+  } else if (b.accent == 1) {  // ambre (constructeurs inactifs / démantèlement)
+    bgR = hover ? 175 : 135; bgG = hover ? 115 : 85; bgB = hover ? 35 : 22;
+    brR = 255; brG = 205; brB = 85;
+  } else if (b.accent == 2) {  // rouge (fight-déplacement actif, annulation ou autodestruction)
+    bgR = hover ? 180 : 125; bgG = hover ? 55 : 42; bgB = hover ? 50 : 42;
+    brR = 255; brG = 110; brB = 95;
+  } else if (b.accent == 3) {  // bleu actif (groupe occupé ou son actif)
+    bgR = hover ? 75 : 50; bgG = hover ? 120 : 82; bgB = hover ? 185 : 135;
+    brR = 125; brG = 190; brB = 255;
+  } else if (hover) {
+    bgR = 75; bgG = 105; bgB = 155;
+    brR = 150; brG = 200; brB = 255;
+  }
+
+  int tx = b.enabled ? 245 : 130;
+
+  Draw::rect(r, b.x, b.y, b.w, b.h, bgR, bgG, bgB, 235);
+  Draw::frame(r, b.x, b.y, b.w, b.h, brR, brG, brB, 255);
+
+  if (b.sublabel.empty()) {
+    Draw::textCentered(r, b.x + b.w / 2, b.y + b.h / 2, b.label, 2, tx, tx, tx);
+  } else {
+    Draw::textCentered(r, b.x + b.w / 2, b.y + 14, b.label, 2, tx, tx, tx);
+    int sub = b.enabled ? 210 : 110;
+    Draw::textCentered(r, b.x + b.w / 2, b.y + b.h - 10, b.sublabel, 1, sub, sub, 165);
+  }
+}
+
+void drawEntity(SDL_Renderer* r, const World& w, const UIState& ui, const Entity& e,
+                int cx0, int cy0, float viewW, float viewH) {
+  if (!e.alive || !w.seen(e)) return;
+
+  int sx = static_cast<int>(e.pos.x) - cx0;
+  int sy = static_cast<int>(e.pos.y) - cy0;
+  if (sx < -120 || sy < -120 || sx > viewW + 120 || sy > viewH + 120) return;
+
+  int R = 0, G = 0, B = 0;
+  teamColor(e.team, R, G, B);
+  bool selected = std::find(ui.sel.begin(), ui.sel.end(), e.id) != ui.sel.end();
+  const Stats& s = stats(e.kind);
+
+  if (isStructure(e)) {
+    int n = s.tiles;
+    int px = e.bld.tx * TILE - cx0 + 2;
+    int py = e.bld.ty * TILE - cy0 + 2;
+    int sz = n * TILE - 4;
+    int A = e.bld.progress < 1.f ? 115 : 255;
+
+    if (e.kind == Kind::Tree) {
+      int v = ((e.bld.tx * 2654435761u) ^ (e.bld.ty * 2246822519u)) & 15;
+      Draw::rect(r, sx - 3, sy + 2, 6, 11, 95, 62, 32);
+      Draw::rect(r, sx - 12, sy - 11, 24, 18, 22 + v / 2, 74 + v, 28 + v / 2);
+      Draw::rect(r, sx - 8,  sy - 14, 16, 12, 36 + v / 2, 102 + v, 40 + v / 2);
+      if (e.bld.resAmount < TREE_WOOD) {
+        Draw::rect(r, px, py + sz, sz * e.bld.resAmount / TREE_WOOD, 2, 175, 125, 60);
+      }
+    } else if (e.kind == Kind::Mine) {
+      Draw::rect(r, px, py, sz, sz, 190, 160, 30, A);
+      Draw::rect(r, px + 10, py + 10, sz - 20, sz - 20, 240, 210, 60, A);
+      Draw::rect(r, px, py + sz + 1, sz * e.bld.resAmount / MINE_GOLD, 3, 255, 230, 80);
+    } else if (e.kind == Kind::Farm) {
+      Draw::rect(r, px, py, sz, sz, 108, 76, 40, A);
+      for (int row = 0; row < 4; row++) {
+        Draw::rect(r, px + 5, py + 7 + row * 13, sz - 10, 7, 195, 178, 62, A);
+      }
+      Draw::rect(r, px,          py,          6, 6, R, G, B, A);
+      Draw::rect(r, px + sz - 6, py,          6, 6, R, G, B, A);
+      Draw::rect(r, px,          py + sz - 6, 6, 6, R, G, B, A);
+      Draw::rect(r, px + sz - 6, py + sz - 6, 6, 6, R, G, B, A);
+      if (e.bld.progress >= 1.f && e.team == 0 && !e.bld.deconstructing && !e.bld.selfDestructing) {
+        std::string fTxt = std::to_string(e.bld.displayFarmers) + "/" + std::to_string(MAX_FARMERS);
+        Draw::text(r, px + 4, py + sz - 11, fTxt, 1, 255, 250, 210);
+      }
+    } else if (e.kind == Kind::Depot) {
+      Draw::rect(r, px, py, sz, sz, 115, 78, 42, A);
+      Draw::rect(r, px + 5, py + 5, sz - 10, sz - 10, 150, 105, 58, A);
+      Draw::rect(r, px + 10, py + 10, sz - 20, 10, R, G, B, A);
+      Draw::rect(r, px + sz / 2 - 7, py + sz - 18, 14, 13, 55, 38, 22, A);
+    } else {
+      Draw::rect(r, px, py, sz, sz, R * 2 / 3, G * 2 / 3, B * 2 / 3, A);
+      Draw::rect(r, px + 6, py + 6, sz - 12, sz - 12, R, G, B, A);
+      if (e.kind == Kind::Hall) {
+        Draw::rect(r, px + sz / 2 - 12, py + sz / 2 - 12, 24, 24, 255, 245, 200, A);
+        Draw::rect(r, px + sz / 2 - 5,  py + sz / 2 - 5,  10, 10, R, G, B, A);
+      } else {
+        for (int k = 0; k < 3; k++) {
+          Draw::rect(r, px + 14, py + 16 + k * 22, sz - 28, 6, 30, 30, 30, A);
+        }
+      }
+    }
+
+    if (isOwnedStructure(e) && e.bld.progress < 1.f) {
+      Draw::frame(r, px, py, sz, sz, 240, 200, 60, 220);
+      Draw::rect(r, px, py + sz + 2, sz, 5, 30, 30, 30, 200);
+      if (e.bld.displayBuilders > 0) {
+        Draw::rect(r, px, py + sz + 2, static_cast<int>(sz * e.bld.progress), 5, 255, 210, 60);
+        Draw::textCentered(r, sx, sy, "X" + std::to_string(e.bld.displayBuilders), 2, 255, 230, 90);
+      } else {
+        Draw::rect(r, px, py + sz + 2, static_cast<int>(sz * e.bld.progress), 5, 160, 90, 90);
+        Draw::textCentered(r, sx, sy, "0", 2, 255, 120, 100);
+      }
+    }
+
+    if (isOwnedStructure(e) && e.bld.deconstructing) {
+      Draw::rect(r, px, py, sz, sz, 210, 120, 30, 65);
+      Draw::frame(r, px, py, sz, sz, 255, 165, 50, 235);
+      Draw::rect(r, px, py + sz + 2, sz, 5, 30, 30, 30, 220);
+      int remW = static_cast<int>(sz * (1.f - e.bld.deconstructProgress));
+      if (e.bld.displayDeconstructors > 0) {
+        Draw::rect(r, px, py + sz + 2, remW, 5, 255, 165, 50);
+        Draw::textCentered(r, sx, sy, "-" + std::to_string(e.bld.displayDeconstructors), 2, 255, 205, 95);
+      } else {
+        Draw::rect(r, px, py + sz + 2, remW, 5, 180, 95, 65);
+        Draw::textCentered(r, sx, sy, "0", 2, 255, 120, 100);
+      }
+    }
+
+    if (isOwnedStructure(e) && e.bld.selfDestructing) {
+      bool flash = ((SDL_GetTicks() / 160) % 2) == 0;
+      Draw::rect(r, px, py, sz, sz, 255, 45, 35, flash ? 135 : 55);
+      Draw::frame(r, px - 1, py - 1, sz + 2, sz + 2, 255, flash ? 220 : 80, 70, 255);
+      bool hasLowerBar = (e.bld.deconstructing || e.bld.progress < 1.f);
+      int barY = hasLowerBar ? (py + sz + 8) : (py + sz + 2);
+      Draw::rect(r, px, barY, sz, 5, 40, 10, 10, 230);
+      float frac = std::clamp(e.bld.selfDestructTimer / SELF_DESTRUCT_DELAY, 0.f, 1.f);
+      Draw::rect(r, px, barY, static_cast<int>(sz * frac), 5, 255, 65, 50);
+      int secs = std::max(1, static_cast<int>(std::ceil(e.bld.selfDestructTimer)));
+      Draw::textCentered(r, sx, sy - (hasLowerBar ? 14 : 0), std::to_string(secs) + "S", 2, 255, 245, 230);
+    }
+
+    if (e.team == 0 && !e.bld.queue.empty()) {
+      Draw::rect(r, px, py + sz + 2,
+                 static_cast<int>(sz * e.bld.trainTimer / stats(e.bld.queue[0]).time), 4, 80, 200, 255);
+      const float qmx = ui.mx / ui.zoom;
+      const float qmy = ui.my / ui.zoom;
+      for (size_t q = 0; q < e.bld.queue.size(); q++) {
+        SDL_Rect qr = Renderer::worldQueueRect(e, q, ui);
+        bool hov = (e.team == 0 && ui.screen == ScreenState::Playing &&
+                    !ui.placing && !ui.attackMoveMode &&
+                    qmx >= qr.x && qmx < qr.x + qr.w &&
+                    qmy >= qr.y && qmy < qr.y + qr.h);
+        if (hov) {
+          Draw::rect(r, qr.x, qr.y, qr.w, qr.h, 235, 65, 55, 245);
+          Draw::frame(r, qr.x, qr.y, qr.w, qr.h, 255, 220, 220, 255);
+          Draw::textCentered(r, qr.x + qr.w / 2, qr.y + qr.h / 2, "X", 1, 255, 255, 255);
+        } else if (e.bld.queue[q] == Kind::Scout) {
+          Draw::rect(r, qr.x, qr.y, qr.w, qr.h, q == 0 ? 90 : 155, q == 0 ? 235 : 245, 220, 235);
+          Draw::frame(r, qr.x, qr.y, qr.w, qr.h, 25, 35, 55, 255);
+        } else if (e.bld.queue[q] == Kind::Warrior) {
+          Draw::rect(r, qr.x, qr.y, qr.w, qr.h, q == 0 ? 245 : 255, q == 0 ? 155 : 195, q == 0 ? 60 : 115, 235);
+          Draw::frame(r, qr.x, qr.y, qr.w, qr.h, 25, 35, 55, 255);
+        } else {
+          Draw::rect(r, qr.x, qr.y, qr.w, qr.h, q == 0 ? 115 : 235, q == 0 ? 215 : 240, 255, 235);
+          Draw::frame(r, qr.x, qr.y, qr.w, qr.h, 25, 35, 55, 255);
+        }
+      }
+    }
+
+    if (selected) {
+      Draw::frame(r, px - 2, py - 2, sz + 4, sz + 4, 255, 255, 255);
+      Draw::frame(r, px - 3, py - 3, sz + 6, sz + 6, 255, 255, 255);
+      if (e.bld.progress >= 1.f && (e.kind == Kind::Hall || e.kind == Kind::WatchTower || e.kind == Kind::GuardTower)) {
+        const Stats es=effectiveStats(e,w.teamTech[e.team>=0&&e.team<2?e.team:0]);
+        SDL_SetRenderDrawColor(r, 255, 200, 80, 110);
+        Draw::circle(r, sx, sy, static_cast<int>(es.range + es.tiles * TILE * 0.5f));
+      }
+    }
+    const Stats es=effectiveStats(e,w.teamTech[e.team>=0&&e.team<2?e.team:0]);
+    if (!isResourceNode(e) && e.hp < es.hp) {
+      Draw::rect(r, px, py - 7, sz, 4, 60, 0, 0);
+      Draw::rect(r, px, py - 7, static_cast<int>(sz * std::clamp(e.hp/es.hp,0.f,1.f)), 4, 60, 220, 60);
+    }
+    return;
+  }
+
+  // Unités
+  if (e.kind == Kind::Worker) {
+    Draw::rect(r, sx - 6, sy - 6, 12, 12, R, G, B);
+    Draw::frame(r, sx - 6, sy - 6, 12, 12, 0, 0, 0);
+    if (e.gather.carried > 0) {
+      if (e.gather.carriedType == Res::Food) Draw::rect(r, sx - 2, sy - 2, 5, 5, 160, 235, 90);
+      else if (e.gather.carriedType == Res::Wood) Draw::rect(r, sx - 2, sy - 2, 5, 5, 180, 120, 55);
+      else Draw::rect(r, sx - 2, sy - 2, 5, 5, 255, 230, 60);
+    }
+    bool animating = (e.order == Order::Build) ||
+                     (e.order == Order::Deconstruct) ||
+                     (e.order == Order::Gather && e.gather.phase == GatherPhase::Harvesting);
+    if (animating && static_cast<int>(e.actionAnim * 6.f) % 2 == 0) {
+      int axR = 255, axG = 210, axB = 60;
+      if (e.order == Order::Deconstruct) { axR = 255; axG = 125; axB = 55; }
+      Draw::rect(r, sx + 4, sy - 9, 4, 4, axR, axG, axB);
+    }
+  } else if (e.kind == Kind::Scout) {
+    // Éclaireur : silhouette fine et rapide (cape + viseur cyan/or)
+    Draw::rect(r, sx - 5, sy - 6, 10, 12, R, G, B);
+    Draw::frame(r, sx - 5, sy - 6, 10, 12, 0, 0, 0);
+    Draw::rect(r, sx - 7, sy - 2, 14, 4, R * 3 / 4, G * 3 / 4, B * 3 / 4);
+    Draw::rect(r, sx - 2, sy - 5, 4, 3, 120, 245, 255);
+    Draw::rect(r, sx - 1, sy,     2, 4, 255, 230, 110);
+  } else if (e.kind == Kind::Warrior) {
+    // Guerrier : armure large, bouclier à gauche et épée à droite
+    Draw::rect(r, sx - 8, sy - 8, 16, 16, R, G, B);
+    Draw::frame(r, sx - 8, sy - 8, 16, 16, 0, 0, 0);
+    Draw::rect(r, sx - 10, sy - 4, 4, 10, 175, 185, 200);
+    Draw::frame(r, sx - 10, sy - 4, 4, 10, 35, 40, 50);
+    Draw::rect(r, sx + 7, sy - 10, 3, 14, 220, 230, 245);
+    Draw::rect(r, sx + 5, sy + 1,  7, 2,  210, 165, 70);
+    Draw::rect(r, sx - 3, sy - 6,  6, 3,  255, 210, 95);
+  } else {
+    Draw::rect(r, sx - 7, sy - 7, 14, 14, R, G, B);
+    Draw::frame(r, sx - 7, sy - 7, 14, 14, 0, 0, 0);
+    Draw::rect(r, sx + 4, sy - 5, 3, 10, 220, 175, 100);
+    Draw::rect(r, sx - 2, sy - 2, 4, 4, 255, 255, 255);
+  }
+
+  if (selected) {
+    SDL_SetRenderDrawColor(r, 255, 255, 255, 255);
+    Draw::circle(r, sx, sy, 12);
+  }
+  if (e.hp < s.hp || selected) {
+    Draw::rect(r, sx - 9, sy - 15, 18, 3, 60, 0, 0);
+    Draw::rect(r, sx - 9, sy - 15, static_cast<int>(18 * e.hp / s.hp), 3, 60, 220, 60);
+  }
+  if (e.team == 0) {
+    int grp = Input::unitControlGroup(ui, e.id);
+    if (grp >= 0) {
+      Draw::rect(r, sx + 5, sy + 2, 10, 11, 28, 52, 92, 235);
+      Draw::frame(r, sx + 5, sy + 2, 10, 11, 130, 195, 255, 255);
+      Draw::textCentered(r, sx + 10, sy + 7, std::to_string(grp + 1), 1, 240, 248, 255);
+    }
+  }
+}
+
+void drawWorld(SDL_Renderer* r, const World& w, const UIState& ui) {
+  float outputScaleX = 1.f, outputScaleY = 1.f;
+  SDL_RenderGetScale(r, &outputScaleX, &outputScaleY);
+  SDL_RenderSetScale(r, outputScaleX * ui.zoom, outputScaleY * ui.zoom);
+
+  const float viewW = SCREEN_W / ui.zoom;
+  const float viewH = SCREEN_H / ui.zoom;
+  const int cx0 = static_cast<int>(std::floor(ui.cam.x));
+  const int cy0 = static_cast<int>(std::floor(ui.cam.y));
+
+  int x0 = std::max(0, static_cast<int>(std::floor(ui.cam.x / TILE)) - 1);
+  int y0 = std::max(0, static_cast<int>(std::floor(ui.cam.y / TILE)) - 1);
+  int x1 = std::min(MAP_W - 1, static_cast<int>(std::floor((ui.cam.x + viewW) / TILE)) + 1);
+  int y1 = std::min(MAP_H - 1, static_cast<int>(std::floor((ui.cam.y + viewH) / TILE)) + 1);
+
+  // Terrain (légèrement agrandi de 1 px sur les tuiles intérieures pour éviter les fissures au zoom)
+  for (int y = y0; y <= y1; y++) {
+    int th = (y == MAP_H - 1) ? TILE : TILE + 1;
+    for (int x = x0; x <= x1; x++) {
+      int tw = (x == MAP_W - 1) ? TILE : TILE + 1;
+      int v = ((x * 73856093) ^ (y * 19349663)) & 7;
+      if (w.terrain[y * MAP_W + x]) {
+        Draw::rect(r, x * TILE - cx0, y * TILE - cy0, tw, th, 105 + v, 105 + v, 112 + v);
+      } else {
+        Draw::rect(r, x * TILE - cx0, y * TILE - cy0, tw, th, 54 + v, 116 + v * 2, 58 + v);
+      }
+    }
+  }
+
+  // Entités par couches
+  auto drawList = [&](const std::vector<int>& ids) {
+    for (int id : ids) {
+      if (const Entity* e = w.get(id)) drawEntity(r, w, ui, *e, cx0, cy0, viewW, viewH);
+    }
+  };
+  drawList(w.farmIds);
+  drawList(w.treeIds);
+  drawList(w.mineIds);
+  drawList(w.buildingIds);
+  drawList(w.unitIds);
+
+  // Trajets en cours et files d'ordres Shift+clic des unités sélectionnées
+  for (int id : ui.sel) {
+    const Entity* e = w.get(id);
+    if (!e || !e->alive || e->team != 0 || isStructure(*e)) continue;
+    bool hasCur = (e->order == Order::Move || e->order == Order::AttackMove ||
+                   (e->order == Order::Attack && e->move.attackMove));
+    if (!hasCur && e->move.queue.empty()) continue;
+
+    Vec2 prev = e->pos;
+    if (hasCur) {
+      Vec2 curDest = e->move.attackMove ? e->move.attackMoveDest : e->move.dest;
+      if (e->move.attackMove) SDL_SetRenderDrawColor(r, 255, 95, 75, 195);
+      else SDL_SetRenderDrawColor(r, 90, 235, 130, 175);
+      Draw::dashedLine(r,
+                       static_cast<int>(prev.x) - cx0, static_cast<int>(prev.y) - cy0,
+                       static_cast<int>(curDest.x) - cx0, static_cast<int>(curDest.y) - cy0, 6, 5);
+      Draw::rect(r, static_cast<int>(curDest.x) - cx0 - 2, static_cast<int>(curDest.y) - cy0 - 2,
+                 5, 5, e->move.attackMove ? 255 : 90, e->move.attackMove ? 95 : 235,
+                 e->move.attackMove ? 75 : 130, 220);
+      prev = curDest;
+    }
+
+    for (const QueuedOrder& qo : e->move.queue) {
+      bool isAtk = (qo.type == Order::AttackMove);
+      if (isAtk) SDL_SetRenderDrawColor(r, 255, 115, 80, 185);
+      else SDL_SetRenderDrawColor(r, 100, 245, 195, 185);
+      Draw::dashedLine(r,
+                       static_cast<int>(prev.x) - cx0, static_cast<int>(prev.y) - cy0,
+                       static_cast<int>(qo.dest.x) - cx0, static_cast<int>(qo.dest.y) - cy0, 5, 5);
+      Draw::rect(r, static_cast<int>(qo.dest.x) - cx0 - 3, static_cast<int>(qo.dest.y) - cy0 - 3,
+                 6, 6, isAtk ? 255 : 100, isAtk ? 115 : 245, isAtk ? 80 : 195, 230);
+      prev = qo.dest;
+    }
+  }
+
+  // Projectiles & zones d'impact
+  for (const auto& p : w.projectiles) {
+    int tx = std::clamp(tileOf(p.to.x), 0, MAP_W - 1);
+    int ty = std::clamp(tileOf(p.to.y), 0, MAP_H - 1);
+    int fx = std::clamp(tileOf(p.from.x), 0, MAP_W - 1);
+    int fy = std::clamp(tileOf(p.from.y), 0, MAP_H - 1);
+    if (!w.visible[ty * MAP_W + tx] && !w.visible[fy * MAP_W + fx]) continue;
+
+    float t = p.timer / p.duration;
+    int alpha = static_cast<int>(255 * (1.f - t));
+    SDL_SetRenderDrawColor(r, p.r, p.g, p.b, alpha);
+    SDL_RenderDrawLine(r,
+                       static_cast<int>(p.from.x) - cx0, static_cast<int>(p.from.y) - cy0,
+                       static_cast<int>(p.to.x) - cx0, static_cast<int>(p.to.y) - cy0);
+    if (p.splashRadius > 0.f) {
+      int rad = static_cast<int>(p.splashRadius * (0.35f + 0.65f * t));
+      Draw::circle(r, static_cast<int>(p.to.x) - cx0, static_cast<int>(p.to.y) - cy0, rad);
+    }
+  }
+
+  // Points de ralliement des bâtiments sélectionnés
+  for (int id : ui.sel) {
+    const Entity* e = w.get(id);
+    if (!e || !e->alive || e->team != 0 || !isProducer(*e) || !e->rally.active) continue;
+    Vec2 rp = e->rally.pos;
+    if (e->rally.targetId >= 0) {
+      if (const Entity* rt = w.get(e->rally.targetId)) {
+        if (rt->alive) rp = rt->pos;
+      }
+    }
+    int xA = static_cast<int>(e->pos.x) - cx0;
+    int yA = static_cast<int>(e->pos.y) - cy0;
+    int xB = static_cast<int>(rp.x) - cx0;
+    int yB = static_cast<int>(rp.y) - cy0;
+    SDL_SetRenderDrawColor(r, 70, 225, 255, 220);
+    Draw::dashedLine(r, xA, yA, xB, yB, 8, 6);
+    Draw::rect(r, xB - 1, yB - 18, 2, 18, 230, 245, 255, 255);
+    Draw::rect(r, xB + 1, yB - 18, 12, 8, 70, 225, 255, 240);
+    Draw::circle(r, xB, yB, 5);
+  }
+
+  // Anneaux de feedback clic droit / Fight-Déplacement
+  for (const auto& p : w.pings) {
+    float t = p.timer / p.duration;
+    int rad = static_cast<int>(6 + 16 * (1.f - t));
+    int alpha = static_cast<int>(255 * (1.f - t));
+    SDL_SetRenderDrawColor(r, p.r, p.g, p.b, alpha);
+    Draw::circle(r, static_cast<int>(p.pos.x) - cx0, static_cast<int>(p.pos.y) - cy0, rad);
+  }
+
+  // Brouillard de guerre
+  for (int y = y0; y <= y1; y++) {
+    int th = (y == MAP_H - 1) ? TILE : TILE + 1;
+    for (int x = x0; x <= x1; x++) {
+      int i = y * MAP_W + x;
+      if (!w.explored[i]) {
+        int tw = (x == MAP_W - 1) ? TILE : TILE + 1;
+        Draw::rect(r, x * TILE - cx0, y * TILE - cy0, tw, th, 0, 0, 0, 255);
+      } else if (!w.visible[i]) {
+        Draw::rect(r, x * TILE - cx0, y * TILE - cy0, TILE, TILE, 0, 0, 0, 120);
+      }
+    }
+  }
+
+  // Bordure visible de la carte (utile quand la caméra sort des limites)
+  Draw::frame(r, -cx0, -cy0, MAP_W * TILE, MAP_H * TILE, 95, 115, 145, 220);
+
+  // Fantôme de placement (dans l'espace monde)
+  if (ui.screen == ScreenState::Playing && ui.placing) {
+    int n = stats(ui.placeKind).tiles;
+    Vec2 wp = ui.s2w(ui.mx, ui.my);
+    int tx = tileOf(wp.x) - n / 2;
+    int ty = tileOf(wp.y) - n / 2;
+    bool ok = w.canPlace(ui.placeKind, tx, ty, 0) && w.canAfford(0, stats(ui.placeKind).cost);
+    Draw::rect(r, tx * TILE - cx0, ty * TILE - cy0, n * TILE, n * TILE,
+               ok ? 80 : 255, ok ? 255 : 60, 80, 110);
+    Draw::frame(r, tx * TILE - cx0, ty * TILE - cy0, n * TILE, n * TILE, 255, 255, 255, 180);
+    if (ui.placeKind == Kind::Hall) {
+      SDL_SetRenderDrawColor(r, 255, 210, 90, 120);
+      Draw::circle(r, (tx + n / 2) * TILE + TILE / 2 - cx0, (ty + n / 2) * TILE + TILE / 2 - cy0,
+                   static_cast<int>(stats(Kind::Hall).range + n * TILE * 0.5f));
+    }
+  }
+
+  // Prévisualisation de la formation tracée (clic droit glissé ou F + clic gauche glissé)
+  if (ui.screen == ScreenState::Playing && ui.rdragActive && ui.rdragPoints.size() >= 2) {
+    bool queued = (SDL_GetModState() & KMOD_SHIFT) != 0;
+    int R = ui.rdragAttackMove ? 255 : (queued ? 100 : 90);
+    int G = ui.rdragAttackMove ? (queued ? 115 : 95) : 245;
+    int B = ui.rdragAttackMove ? (queued ? 80 : 75) : (queued ? 195 : 130);
+    int dotR = ui.rdragAttackMove ? 255 : 240;
+    int dotG = ui.rdragAttackMove ? 235 : 255;
+    int dotB = ui.rdragAttackMove ? 225 : 245;
+
+    SDL_SetRenderDrawColor(r, R, G, B, 130);
+    for (size_t i = 1; i < ui.rdragPoints.size(); i++) {
+      const Vec2& a = ui.rdragPoints[i - 1];
+      const Vec2& b = ui.rdragPoints[i];
+      SDL_RenderDrawLine(r,
+                         static_cast<int>(a.x) - cx0, static_cast<int>(a.y) - cy0,
+                         static_cast<int>(b.x) - cx0, static_cast<int>(b.y) - cy0);
+    }
+
+    std::vector<FormationSlotPreview> preview;
+    if (Input::computeDrawLinePreview(w, ui, preview)) {
+      for (const auto& slot : preview) {
+        int ux = static_cast<int>(slot.start.x) - cx0;
+        int uy = static_cast<int>(slot.start.y) - cy0;
+        int dx = static_cast<int>(slot.dest.x) - cx0;
+        int dy = static_cast<int>(slot.dest.y) - cy0;
+
+        SDL_SetRenderDrawColor(r, R, G, B, 150);
+        Draw::dashedLine(r, ux, uy, dx, dy, 5, 5);
+
+        Draw::rect(r, dx - 5, dy - 5, 10, 10, R, G, B, 75);
+        SDL_SetRenderDrawColor(r, R, G, B, 240);
+        Draw::circle(r, dx, dy, 8);
+        Draw::rect(r, dx - 2, dy - 2, 4, 4, dotR, dotG, dotB, 255);
+      }
+    }
+  }
+
+  SDL_RenderSetScale(r, outputScaleX, outputScaleY);
+}
+
+void drawScreenOverlays(SDL_Renderer* r, const UIState& ui) {
+  if (ui.attackMoveMode) {
+    SDL_SetRenderDrawColor(r, 255, 80, 65, 240);
+    Draw::circle(r, ui.mx, ui.my, 12);
+    SDL_RenderDrawLine(r, ui.mx - 18, ui.my, ui.mx - 6, ui.my);
+    SDL_RenderDrawLine(r, ui.mx + 6,  ui.my, ui.mx + 18, ui.my);
+    SDL_RenderDrawLine(r, ui.mx, ui.my - 18, ui.mx, ui.my - 6);
+    SDL_RenderDrawLine(r, ui.mx, ui.my + 6,  ui.mx, ui.my + 18);
+  }
+
+  if (ui.dragging) {
+    Draw::frame(r, std::min(ui.dragX, ui.mx), std::min(ui.dragY, ui.my),
+                std::abs(ui.mx - ui.dragX), std::abs(ui.my - ui.dragY), 80, 255, 80);
+  }
+}
+
+void drawMinimapAndHud(SDL_Renderer* r, const World& w, const UIState& ui) {
+  int mx0 = SCREEN_W - MAP_W * MINI - 8;
+  int my0 = SCREEN_H - MAP_H * MINI - 8;
+  Draw::rect(r, mx0 - 2, my0 - 2, MAP_W * MINI + 4, MAP_H * MINI + 4, 20, 20, 20);
+
+  for (int y = 0; y < MAP_H; y++) {
+    for (int x = 0; x < MAP_W; x++) {
+      int i = y * MAP_W + x;
+      if (!w.explored[i]) continue;
+      int d = w.visible[i] ? 255 : 150;
+      if (w.terrain[i]) {
+        Draw::rect(r, mx0 + x * MINI, my0 + y * MINI, MINI, MINI,
+                   105 * d / 255, 105 * d / 255, 112 * d / 255);
+      } else {
+        Draw::rect(r, mx0 + x * MINI, my0 + y * MINI, MINI, MINI,
+                   50 * d / 255, 110 * d / 255, 55 * d / 255);
+      }
+    }
+  }
+
+  auto drawDots = [&](const std::vector<int>& ids) {
+    for (int id : ids) {
+      const Entity* e = w.get(id);
+      if (!e || !e->alive || !w.seen(*e)) continue;
+      int R = 0, G = 0, B = 0;
+      if (e->kind == Kind::Tree) { R = 22; G = 78; B = 28; }
+      else teamColor(e->team, R, G, B);
+      int sz = isStructure(*e) ? stats(e->kind).tiles * MINI : MINI;
+      Draw::rect(r,
+                 mx0 + static_cast<int>(e->pos.x / TILE * MINI) - sz / 2,
+                 my0 + static_cast<int>(e->pos.y / TILE * MINI) - sz / 2,
+                 sz, sz, R, G, B);
+    }
+  };
+  drawDots(w.treeIds);
+  drawDots(w.mineIds);
+  drawDots(w.farmIds);
+  drawDots(w.buildingIds);
+  drawDots(w.unitIds);
+
+  SDL_Rect miniClip{mx0, my0, MAP_W * MINI, MAP_H * MINI};
+  SDL_RenderSetClipRect(r, &miniClip);
+  Draw::frame(r,
+              mx0 + static_cast<int>(std::floor(ui.cam.x / TILE * MINI)),
+              my0 + static_cast<int>(std::floor(ui.cam.y / TILE * MINI)),
+              std::max(2, static_cast<int>(std::ceil((SCREEN_W / ui.zoom) / TILE * MINI))),
+              std::max(2, static_cast<int>(std::ceil((SCREEN_H / ui.zoom) / TILE * MINI))),
+              255, 255, 255);
+  SDL_RenderSetClipRect(r, nullptr);
+
+  // HUD haut : Nourriture, Bois, Or, Population
+  Draw::rect(r, 8, 8, 675, 40, 15, 18, 26, 210);
+  Draw::frame(r, 8, 8, 675, 40, 80, 95, 120, 220);
+
+  Draw::rect(r, 18, 21, 14, 14, 150, 225, 80);
+  Draw::text(r, 38, 21, std::string(tr(ui, "NOURR: ", "FOOD: ")) + std::to_string(w.food(0)), 2, 210, 250, 160);
+
+  Draw::rect(r, 200, 21, 14, 14, 170, 115, 55);
+  Draw::text(r, 220, 21, std::string(tr(ui, "BOIS: ", "WOOD: ")) + std::to_string(w.wood(0)), 2, 235, 195, 140);
+
+  Draw::rect(r, 372, 21, 14, 14, 240, 210, 60);
+  Draw::text(r, 392, 21, std::string(tr(ui, "OR: ", "GOLD: ")) + std::to_string(w.gold(0)), 2, 255, 240, 140);
+
+  Draw::rect(r, 512, 21, 14, 14, 70, 130, 255);
+  Draw::text(r, 532, 21, std::string(tr(ui, "POP: ", "POP: ")) +
+             std::to_string(w.countUnits(0)) + "/" + std::to_string(MAX_UNITS),
+             2, 230, 240, 255);
+
+  // Bandeau d'état Fight-Déplacement
+  if (ui.screen == ScreenState::Playing && ui.attackMoveMode) {
+    Draw::rect(r, SCREEN_W / 2 - 260, 56, 520, 24, 110, 28, 24, 220);
+    Draw::frame(r, SCREEN_W / 2 - 260, 56, 520, 24, 255, 110, 90, 255);
+    Draw::textCentered(r, SCREEN_W / 2, 68,
+                       tr(ui, "FIGHT-DEPLACEMENT: CLIC / GLISSER GAUCHE (SHIFT = FILE / ECHAP = ANNULER)",
+                              "ATTACK-MOVE: LEFT CLICK / DRAG (SHIFT = QUEUE / ESC = CANCEL)"),
+                       1, 255, 235, 225);
+  }
+
+  // Panneau d'action contextuel en bas à gauche
+  if (!ui.sel.empty()) {
+    Draw::rect(r, 8, SCREEN_H - 98, 646, 90, 15, 18, 26, 215);
+    Draw::frame(r, 8, SCREEN_H - 98, 646, 90, 80, 95, 120, 220);
+
+    std::string header;
+    if (ui.sel.size() == 1) {
+      if (const Entity* e = w.get(ui.sel[0])) {
+        if (e->team == 0 && e->bld.selfDestructing) {
+          int secs = std::max(1, static_cast<int>(std::ceil(e->bld.selfDestructTimer)));
+          header = std::string(tr(ui, "DESTR. ", "SELF-DESTRUCT: ")) + std::to_string(secs) +
+                   tr(ui, "S - [X] ANNULER (0%)", "S - [X] CANCEL (0%)");
+        } else if (e->team == 0 && e->bld.deconstructing) {
+          header = tr(ui, "DEMANT. (60%) - [X] STOP | [CTRL+D] 0%",
+                          "DECONSTRUCTING (60%) - [X] STOP | [CTRL+D] 0%");
+        } else {
+          bool hasCompletedBarracks = false;
+          if (e->kind == Kind::Hall) {
+            for (int id : w.buildingIds) {
+              if (const Entity* b = w.get(id)) {
+                if (b->alive && b->team == 0 && b->kind == Kind::Barracks &&
+                    b->bld.progress >= 1.f && !b->bld.deconstructing) {
+                  hasCompletedBarracks = true;
+                  break;
+                }
+              }
+            }
+          }
+          switch (e->kind) {
+            case Kind::Worker:   header = tr(ui, "CONSTRUCTEUR - SHIFT+CLIC: FILE DEPLACEMENT", "WORKER - SHIFT+CLICK: MOVE QUEUE"); break;
+            case Kind::Archer:   header = tr(ui, "ARCHER - [F] FIGHT-DEPL. / SHIFT+CLIC: FILE", "ARCHER - [F] ATTACK-MOVE / SHIFT+CLICK: QUEUE"); break;
+            case Kind::Scout:    header = tr(ui, "ECLAIREUR - VISION / SHIFT+CLIC: FILE", "SCOUT - WIDE VISION / SHIFT+CLICK: QUEUE"); break;
+            case Kind::Warrior:  header = tr(ui, "GUERRIER - [F] FIGHT-DEPL. / SHIFT+CLIC: FILE", "WARRIOR - [F] ATTACK-MOVE / SHIFT+CLICK: QUEUE"); break;
+            case Kind::Militia: header = tr(ui, "MILICE", "MILITIA"); break;
+            case Kind::Pikeman: header = tr(ui, "PIQUIER", "PIKEMAN"); break;
+            case Kind::Musketeer: header = tr(ui, "MOUSQUETTAIRE", "MUSKETEER"); break;
+            case Kind::Skirmisher: header = tr(ui, "TIREUR", "SKIRMISHER"); break;
+            case Kind::Hussar: header = tr(ui, "HUSSARD", "HUSSAR"); break;
+            case Kind::Dragoon: header = tr(ui, "DRAGON", "DRAGOON"); break;
+            case Kind::Grenadier: header = tr(ui, "GRENADE", "GRENADIER"); break;
+            case Kind::Falconet: header = tr(ui, "FALCONET", "FALCONET"); break;
+            case Kind::WatchTower: header = tr(ui, "TOUR DE Garde", "WATCH TOWER"); break;
+            case Kind::GuardTower: header = tr(ui, "TOUR DE GARDE", "GUARD TOWER"); break;
+            case Kind::Stable: header = tr(ui, "ÉCURIE", "STABLE"); break;
+            case Kind::Foundry: header = tr(ui, "FOUNDERIE", "FOUNDRY"); break;
+            case Kind::Hall:
+              if (e->bld.progress < 1.f) {
+                header = tr(ui, "QG (CHANTIER) - [X] 100% | [CTRL+D] 0%", "HALL (BUILDING) - [X] 100% | [CTRL+D] 0%");
+              } else if (w.teamTech[0] >= 2) {
+                header = tr(ui, "QG - TECH 2 TERMINÉE", "HALL - TECH 2 COMPLETE");
+              } else if (w.teamTechResearching[0]) {
+                header = tr(ui, "QG - [G] TECH 2 EN COURS", "HALL - [G] TECH 2 RESEARCHING");
+              } else if (!hasCompletedBarracks) {
+                header = tr(ui, "QG - [G] TECH 2: PRÉREQUIS CASERNE TERMINÉE", "HALL - [G] TECH 2: REQUIRES COMPLETED BARRACKS");
+              } else {
+                header = std::string(tr(ui, "QG - [G] TECH 2 (", "HALL - [G] TECH 2 (")) +
+                         costLabel(ui, Cost{200, 0, 150}) + tr(ui, ")", ")");
+              }
+              break;
+            case Kind::Barracks: header = e->bld.progress < 1.f ? tr(ui, "CASERNE (CHANTIER) - [X] 100% | [CTRL+D]", "BARRACKS (BUILDING) - [X] 100% | [CTRL+D]") : tr(ui, "CASERNE - [Q] ARCH. [E] GUER. | [R] DEM. [CTRL+D]", "BARRACKS - [Q] ARCH [E] WARR | [R] DEC. [CTRL+D]"); break;
+            case Kind::Depot:    header = e->bld.progress < 1.f ? tr(ui, "DEPOT (CHANTIER) - [X] 100% | [CTRL+D]", "DEPOT (BUILDING) - [X] 100% | [CTRL+D]") : tr(ui, "DEPOT - [R] DEM. 60% | [CTRL+D] DETR.", "DEPOT - [R] DECON. 60% | [CTRL+D] DESTROY"); break;
+            case Kind::Farm:     header = e->bld.progress < 1.f ? tr(ui, "FERME (CHANTIER) - [X] 100% | [CTRL+D]", "FARM (BUILDING) - [X] 100% | [CTRL+D]") : tr(ui, "FERME (MAX 2) - [R] DEM. | [CTRL+D] 0%", "FARM (MAX 2) - [R] DECON. | [CTRL+D] 0%"); break;
+            case Kind::Mine:     header = tr(ui, "MINE D OR", "GOLD MINE"); break;
+            case Kind::Tree:     header = tr(ui, "ARBRE", "TREE"); break;
+          }
+        }
+        if (e->team == 0 && isProducer(*e) && !e->bld.queue.empty() &&
+            !e->bld.deconstructing && !e->bld.selfDestructing) {
+          int qLabelX = 264;
+          Draw::text(r, qLabelX, SCREEN_H - 64, tr(ui, "FILE (CLIC = ANNULER):", "QUEUE (CLICK TO CANCEL):"), 1, 180, 215, 245);
+        }
+      }
+    } else {
+      header = std::to_string(ui.sel.size()) +
+               tr(ui, " SELECTIONNES - [CTRL+1..3] / [R] / [CTRL+D]",
+                      " SELECTED - [CTRL+1..3] / [R] / [CTRL+D]");
+    }
+    Draw::text(r, 18, SCREEN_H - 90, header, 2, 220, 235, 255);
+  }
+}
+
+void drawMainMenu(SDL_Renderer* r, const UIState& ui) {
+  Draw::rect(r, 0, 0, SCREEN_W, SCREEN_H, 10, 14, 24, 195);
+
+  int px = SCREEN_W / 2 - 310;
+  int py = 95;
+  Draw::rect(r, px, py, 620, 520, 22, 28, 42, 235);
+  Draw::frame(r, px, py, 620, 520, 95, 130, 190, 255);
+
+  Draw::textCentered(r, SCREEN_W / 2, py + 58, "MINI RTS", 6, 110, 185, 255);
+  Draw::textCentered(r, SCREEN_W / 2, py + 110,
+                     tr(ui, "BOIS / NOURRITURE / OR", "WOOD / FOOD / GOLD"), 2, 175, 205, 165);
+
+  int hy = py + 360;
+  Draw::textCentered(r, SCREEN_W / 2, hy,
+                     tr(ui, "CLIC GAUCHE: SELECTION  |  DOUBLE-CLIC: TOUT LE MEME TYPE",
+                         "LEFT CLICK: SELECT  |  DOUBLE-CLICK: SELECT SAME TYPE"), 1, 185, 195, 210);
+  Draw::textCentered(r, SCREEN_W / 2, hy + 20,
+                     tr(ui, "CLIC DROIT: ORDRE / GLISSER: FORMATION  |  SHIFT+CLIC: FILE",
+                         "RIGHT CLICK: ORDER / DRAG: FORMATION  |  SHIFT+CLICK: QUEUE"), 1, 185, 195, 210);
+  Draw::textCentered(r, SCREEN_W / 2, hy + 40,
+                     tr(ui, "[F]+CLIC/GLISSER (ARMEE): FIGHT-DEPL.  |  [TAB]: OUVRIER INACTIF",
+                         "[F]+CLICK/DRAG (ARMY): ATTACK-MOVE  |  [TAB]: IDLE WORKER"), 1, 185, 195, 210);
+  Draw::textCentered(r, SCREEN_W / 2, hy + 60,
+                     tr(ui, "[CTRL+1..3] GROUPES  |  [CTRL+TOUCHE SOUS ECHAP] RETIRER GROUPE",
+                         "[CTRL+1..3] GROUPS  |  [CTRL+KEY BELOW ESC] CLEAR GROUP"), 1, 185, 195, 210);
+  Draw::textCentered(r, SCREEN_W / 2, hy + 80,
+                     tr(ui, "[F] FERME  [E] DEPOT  [B] CASERNE  [H] QG  |  [Q]/[E] PRODUIRE",
+                         "[F] FARM  [E] DEPOT  [B] BARRACKS  [H] HALL  |  [Q]/[E] TRAIN"), 1, 185, 195, 210);
+  Draw::textCentered(r, SCREEN_W / 2, hy + 100,
+                     tr(ui, "[R] DEMANTELER (60%)  |  [CTRL+D] DETRUIRE (0%, 4S)  |  [X] ANNULER",
+                         "[R] DECONSTRUCT (60%)  |  [CTRL+D] DESTROY (0%, 4S)  |  [X] CANCEL"), 1, 185, 195, 210);
+  Draw::textCentered(r, SCREEN_W / 2, hy + 120,
+                     tr(ui, "[ECHAP] PAUSE  |  WASD/FLECHES: CAM  |  MOLETTE/+/-: ZOOM  |  [M]: SON",
+                         "[ESC] PAUSE  |  WASD/ARROWS: CAMERA  |  WHEEL/+/-: ZOOM  |  [M]: SOUND"), 1, 185, 195, 210);
+}
+
+void drawPauseMenu(SDL_Renderer* r, const UIState& ui) {
+  Draw::rect(r, 0, 0, SCREEN_W, SCREEN_H, 10, 14, 24, 165);
+  int px = SCREEN_W / 2 - 190;
+  int py = 148;
+  Draw::rect(r, px, py, 380, 384, 22, 28, 42, 240);
+  Draw::frame(r, px, py, 380, 384, 95, 130, 190, 255);
+  Draw::textCentered(r, SCREEN_W / 2, py + 44, tr(ui, "PAUSE", "PAUSED"), 4, 240, 245, 255);
+}
+
+void drawEndOverlay(SDL_Renderer* r, const World& w, const UIState& ui) {
+  Draw::rect(r, 0, SCREEN_H / 2 - 110, SCREEN_W, 220,
+             w.state == 1 ? 25 : 110, w.state == 1 ? 95 : 25, 35, 215);
+  Draw::textCentered(r, SCREEN_W / 2, SCREEN_H / 2 - 48,
+                     w.state == 1 ? tr(ui, "VICTOIRE !", "VICTORY!") : tr(ui, "DEFAITE !", "DEFEAT!"),
+                     5, 255, 255, 255);
+}
+
+}  // namespace
+
+namespace Renderer {
+
+SDL_Rect worldQueueRect(const Entity& b, size_t queueIdx, const UIState& ui) {
+  int n = stats(b.kind).tiles;
+  int cx0 = static_cast<int>(std::floor(ui.cam.x));
+  int cy0 = static_cast<int>(std::floor(ui.cam.y));
+  int px = b.bld.tx * TILE - cx0 + 2;
+  int py = b.bld.ty * TILE - cy0 + 2;
+  int sz = n * TILE - 4;
+  return {px + static_cast<int>(queueIdx) * 13, py + sz + 8, 11, 11};
+}
+
+std::vector<UIButton> activeButtons(const World& w, const UIState& ui) {
+  std::vector<UIButton> out;
+  int cx = SCREEN_W / 2;
+
+  if (ui.screen == ScreenState::MainMenu) {
+    out.push_back({cx - 130, 224, 260, 42,
+                   tr(ui, "LANGUE : FRANCAIS", "LANGUAGE: ENGLISH"), "", UIAction::ToggleLanguage, true});
+    out.push_back({cx - 130, 276, 260, 42,
+                   ui.fullscreen ? tr(ui, "MODE FENETRE", "WINDOWED")
+                                 : tr(ui, "PLEIN ECRAN", "FULLSCREEN"),
+                   "", UIAction::ToggleFullscreen, true});
+    out.push_back({cx - 130, 334, 260, 46, tr(ui, "JOUER", "PLAY"), "", UIAction::StartGame, true});
+    out.push_back({cx - 130, 398, 260, 46, tr(ui, "QUITTER", "QUIT"), "", UIAction::QuitGame, true});
+    return out;
+  }
+
+  if (ui.screen == ScreenState::Paused) {
+    int volPct = static_cast<int>(std::lround(Audio::volume() * 100.f));
+    std::string volLbl = Audio::isMuted()
+                             ? tr(ui, "MUET [M]", "MUTED [M]")
+                             : (std::string(tr(ui, "SON ", "SOUND ")) + std::to_string(volPct) + "%");
+    out.push_back({cx - 130, 224, 260, 46, tr(ui, "REPRENDRE", "RESUME"), "", UIAction::ResumeGame, true});
+    out.push_back({cx - 130, 282, 48,  42, "-", "", UIAction::VolumeDown, true});
+    out.push_back({cx - 76,  282, 152, 42, volLbl, "", UIAction::ToggleMute, true, -1, Audio::isMuted() ? 2 : 3});
+    out.push_back({cx + 82,  282, 48,  42, "+", "", UIAction::VolumeUp, true});
+    out.push_back({cx - 130, 336, 260, 46, tr(ui, "REJOUER", "RESTART"), "", UIAction::RestartGame, true});
+    out.push_back({cx - 130, 394, 260, 46, tr(ui, "MENU", "MENU"), "", UIAction::MainMenu, true});
+    out.push_back({cx - 130, 452, 260, 46, tr(ui, "QUITTER", "QUIT"), "", UIAction::QuitGame, true});
+    return out;
+  }
+
+  if (w.state != 0) {
+    out.push_back({cx - 210, SCREEN_H / 2 + 20, 190, 48, tr(ui, "REJOUER", "RESTART"), "", UIAction::RestartGame, true});
+    out.push_back({cx + 20,  SCREEN_H / 2 + 20, 190, 48, tr(ui, "MENU", "MENU"), "", UIAction::MainMenu, true});
+    return out;
+  }
+
+  // Barre du haut : Constructeurs inactifs, Groupes [1..3], Menu, Zoom, Son
+  int idleCount = Input::countIdleWorkers(w);
+  out.push_back({692, 8, 186, 40,
+                 idleCount > 0 ? (std::string(tr(ui, "INACTIFS: ", "IDLE: ")) + std::to_string(idleCount))
+                               : tr(ui, "OUVRIERS: OK", "WORKERS: OK"),
+                 tr(ui, "[TAB] SUIVANT", "[TAB] NEXT"),
+                 UIAction::SelectIdleWorker,
+                 idleCount > 0,
+                 -1,
+                 idleCount > 0 ? 1 : 0});
+
+  for (int g = 0; g < 3; g++) {
+    int cnt = static_cast<int>(ui.groups[g].size());
+    std::string lbl = "[" + std::to_string(g + 1) + "] " + (cnt > 0 ? std::to_string(cnt) : "-");
+    out.push_back({888 + g * 90, 8, 84, 40, lbl, "CTRL+" + std::to_string(g + 1),
+                   UIAction::SelectControlGroup, cnt > 0, g, cnt > 0 ? 3 : 0});
+  }
+
+  out.push_back({SCREEN_W - 108, 8, 100, 40, tr(ui, "MENU", "MENU"), "", UIAction::OpenPause, true});
+
+  int zoomPct = static_cast<int>(std::lround(ui.zoom * 100.f));
+  out.push_back({SCREEN_W - 108, 54, 100, 24, std::to_string(zoomPct) + "%", "", UIAction::ResetZoom, true});
+
+  out.push_back({SCREEN_W - 108, 84, 100, 24,
+                 Audio::isMuted() ? "[M] OFF" : "[M] ON", "",
+                 UIAction::ToggleMute, true, -1, Audio::isMuted() ? 2 : 0});
+
+  // Panneau bas gauche
+  bool hasWorkers = Input::hasWorkerSelected(w, ui);
+  bool hasCombat = Input::hasCombatSelected(w, ui);
+  int y = SCREEN_H - 62;
+
+  if (hasCombat && !hasWorkers) {
+    out.push_back({18, y, 240, 46, tr(ui, "[F] FIGHT-DEPL.", "[F] ATTACK-MOVE"),
+                   tr(ui, "ATTAQUE EN ROUTE", "ATTACK-MOVE"),
+                   UIAction::AttackMoveMode, true, -1, ui.attackMoveMode ? 2 : 0});
+  } else if (hasCombat && hasWorkers) {
+    out.push_back({18,  y, 156, 46, tr(ui, "[F] FIGHT", "[F] FIGHT"), tr(ui, "ARMEE", "ARMY"), UIAction::AttackMoveMode, true, -1, ui.attackMoveMode ? 2 : 0});
+    out.push_back({182, y, 108, 46, tr(ui, "FERME", "FARM"), costLabel(ui, stats(Kind::Farm).cost), UIAction::PlaceFarm, w.canAfford(0, stats(Kind::Farm).cost)});
+    out.push_back({298, y, 108, 46, tr(ui, "[E] DEPOT", "[E] DEPOT"), costLabel(ui, stats(Kind::Depot).cost), UIAction::PlaceDepot, w.canAfford(0, stats(Kind::Depot).cost)});
+    out.push_back({414, y, 114, 46, tr(ui, "[B] CAS.", "[B] BARR."), costLabel(ui, stats(Kind::Barracks).cost), UIAction::PlaceBarracks, w.canAfford(0, stats(Kind::Barracks).cost)});
+    out.push_back({536, y, 108, 46, tr(ui, "[H] QG", "[H] HALL"), costLabel(ui, stats(Kind::Hall).cost), UIAction::PlaceHall, w.canAfford(0, stats(Kind::Hall).cost)});
+  } else if (hasWorkers) {
+    out.push_back({18, y, 142, 46, tr(ui, "[V] REPARER", "[V] REPAIR"), tr(ui, "OUVRIER", "WORKER"), UIAction::RepairMode, true, -1, ui.repairMode ? 2 : 0});
+    out.push_back({170,  y, 142, 46, tr(ui, "[F] FERME", "[F] FARM"), costLabel(ui, stats(Kind::Farm).cost), UIAction::PlaceFarm, w.canAfford(0, stats(Kind::Farm).cost)});
+    out.push_back({322, y, 142, 46, tr(ui, "[E] DEPOT", "[E] DEPOT"), costLabel(ui, stats(Kind::Depot).cost), UIAction::PlaceDepot, w.canAfford(0, stats(Kind::Depot).cost)});
+    out.push_back({474, y, 162, 46, tr(ui, "[B] CASERNE", "[B] BARRACKS"), costLabel(ui, stats(Kind::Barracks).cost), UIAction::PlaceBarracks, w.canAfford(0, stats(Kind::Barracks).cost)});
+    out.push_back({646, y, 150, 46, tr(ui, "[H] QG", "[H] HALL"), costLabel(ui, stats(Kind::Hall).cost), UIAction::PlaceHall, w.canAfford(0, stats(Kind::Hall).cost)});
+  } else {
+    bool hasProd = Input::hasProducerSelected(w, ui);
+    bool hasSite = Input::hasUnderConstructionSelected(w, ui);
+    bool hasDecon = Input::hasDeconstructibleSelected(w, ui);
+    bool hasDeconning = Input::hasDeconstructingSelected(w, ui);
+    bool hasSDActive = Input::hasSelfDestructingSelected(w, ui);
+    bool hasSDReady = Input::hasSelfDestructibleSelected(w, ui);
+
+    if (hasProd || hasSite || hasDecon || hasDeconning || hasSDActive || hasSDReady) {
+      bool queueVisible = false;
+      if (hasProd && ui.sel.size() == 1) {
+        if (const Entity* b = w.get(ui.sel[0])) {
+          if (b->alive && b->team == 0 && isProducer(*b) &&
+              b->bld.progress >= 1.f && !b->bld.deconstructing &&
+              !b->bld.selfDestructing && !b->bld.queue.empty()) {
+            queueVisible = true;
+          }
+        }
+      }
+
+      if (queueVisible) {
+        const Entity* b = w.get(ui.sel[0]);
+        int qStartX = 248;
+        int qStep = 40;
+        int qWidth = 36;
+        if (b->kind == Kind::Hall) {
+          out.push_back({18, y, 116, 46,
+                         tr(ui, "[Q] OUVR.", "[Q] WRK"),
+                         costLabel(ui, stats(Kind::Worker).cost),
+                         UIAction::TrainUnit,
+                         w.canAfford(0, stats(Kind::Worker).cost)});
+          out.push_back({140, y, 116, 46,
+                         tr(ui, "[E] ECL.", "[E] SCOUT"),
+                         costLabel(ui, stats(Kind::Scout).cost),
+                         UIAction::TrainScout,
+                         w.canAfford(0, stats(Kind::Scout).cost)});
+          qStartX = 264;
+          qStep = 36;
+          qWidth = 34;
+        } else {
+          out.push_back({18, y, 116, 46,
+                         tr(ui, "[Q] ARCH.", "[Q] ARCH"),
+                         costLabel(ui, stats(Kind::Archer).cost),
+                         UIAction::TrainUnit,
+                         w.canAfford(0, stats(Kind::Archer).cost)});
+          out.push_back({140, y, 116, 46,
+                         tr(ui, "[E] GUER.", "[E] WARR"),
+                         costLabel(ui, stats(Kind::Warrior).cost),
+                         UIAction::TrainWarrior,
+                         w.canAfford(0, stats(Kind::Warrior).cost)});
+          qStartX = 264;
+          qStep = 36;
+          qWidth = 34;
+        }
+        for (size_t q = 0; q < b->bld.queue.size(); q++) {
+          std::string unitTag = "A";
+          if (b->bld.queue[q] == Kind::Worker) unitTag = tr(ui, "C", "W");
+          else if (b->bld.queue[q] == Kind::Scout) unitTag = tr(ui, "E", "S");
+          else if (b->bld.queue[q] == Kind::Warrior) unitTag = tr(ui, "G", "WR");
+          else if (b->bld.queue[q] == Kind::Militia) unitTag="M";
+          else if (b->bld.queue[q] == Kind::Pikeman) unitTag="P";
+          else if (b->bld.queue[q] == Kind::Musketeer) unitTag="MK";
+          else if (b->bld.queue[q] == Kind::Skirmisher) unitTag="SK";
+          else if (b->bld.queue[q] == Kind::Hussar) unitTag="H";
+          else if (b->bld.queue[q] == Kind::Dragoon) unitTag="D";
+          else if (b->bld.queue[q] == Kind::Grenadier) unitTag="G";
+          else if (b->bld.queue[q] == Kind::Falconet) unitTag="F";
+          else if (b->bld.queue[q] == Kind::Archer) unitTag="A";
+          out.push_back({qStartX + static_cast<int>(q) * qStep, SCREEN_H - 52, qWidth, 36,
+                         unitTag, "X", UIAction::CancelQueue, true,
+                         static_cast<int>(q), 2});
+        }
+        out.push_back({452, y, 96, 46, tr(ui, "[R] DEM", "[R] DECON"),         "60%",
+                       UIAction::DeconstructBuild, true, -1, 1});
+        out.push_back({556, y, 90, 46, "CTRL+D", "0% (4S)",
+                       UIAction::SelfDestructBuild, true, -1, 2});
+      } else {
+        struct PendingBtn { int w; std::string l, s; UIAction act; bool en; int acc; };
+        std::vector<PendingBtn> pbs;
+
+        if (hasProd) {
+          bool canAny = false;
+          bool hasHall = false, hasBar = false;
+          for (int id : ui.sel) {
+            if (const Entity* e = w.get(id)) {
+              if (e->alive && e->team == 0 && e->bld.progress >= 1.f &&
+                  !e->bld.deconstructing && !e->bld.selfDestructing) {
+                if (e->kind == Kind::Hall) { hasHall = true; canAny = canAny || w.canAfford(0, stats(Kind::Worker).cost); }
+                if (e->kind == Kind::Barracks) { hasBar = true; canAny = canAny || w.canAfford(0, stats(Kind::Archer).cost); }
+              }
+            }
+          }
+          std::string lbl = tr(ui, "[Q] PRODUIRE", "[Q] TRAIN");
+          std::string sub = tr(ui, "SEL. MIXTE", "MIXED SEL.");
+          int bw = 172;
+          if (hasHall && !hasBar) { lbl = tr(ui, "[Q] CONSTR.", "[Q] WORKER"); sub = costLabel(ui, stats(Kind::Worker).cost); bw = 152; }
+          else if (hasBar && !hasHall) { lbl = "[Q] ARCHER"; sub = costLabel(ui, stats(Kind::Archer).cost); bw = 148; }
+          pbs.push_back({bw, lbl, sub, UIAction::TrainUnit, canAny, 0});
+
+          if (hasHall) {
+            pbs.push_back({152, tr(ui, "[E] ECLAIR.", "[E] SCOUT"),
+                           tr(ui, "45 NOURR.", "45 FOOD"),
+                           UIAction::TrainScout,
+                           w.canAfford(0, stats(Kind::Scout).cost), 0});
+
+            bool hasCompletedBarracks = false;
+            for (int id : w.buildingIds) {
+              if (const Entity* b = w.get(id)) {
+                if (b->alive && b->team == 0 && b->kind == Kind::Barracks &&
+                    b->bld.progress >= 1.f && !b->bld.deconstructing) {
+                  hasCompletedBarracks = true;
+                  break;
+                }
+              }
+            }
+            Cost techCost{200, 0, 150};
+            std::string techSub;
+            if (w.teamTech[0] >= 2) {
+              techSub = tr(ui, "TERMINE", "COMPLETE");
+            } else if (w.teamTechResearching[0]) {
+              techSub = tr(ui, "RECHERCHE...", "RESEARCHING...");
+            } else if (!hasCompletedBarracks) {
+              techSub = tr(ui, "REQUIS: CASERNE", "REQUIRES: BARRACKS");
+            } else {
+              techSub = costLabel(ui, techCost);
+            }
+            pbs.push_back({176, tr(ui, "[G] TECH 2", "[G] TECH 2"), techSub,
+                           UIAction::AdvanceTech2,
+                           w.teamTech[0] < 2 && !w.teamTechResearching[0] &&
+                           hasCompletedBarracks && w.canAfford(0, techCost), 1});
+          }
+          if (hasBar) {
+            pbs.push_back({148, tr(ui, "[E] GUER.", "[E] WARR"),
+                           costLabel(ui, stats(Kind::Warrior).cost),
+                           UIAction::TrainWarrior,
+                           w.canAfford(0, stats(Kind::Warrior).cost), 0});
+          }
+        }
+        if (hasSDActive) {
+          pbs.push_back({198, tr(ui, "[X] STOP DESTR.", "[X] STOP DESTROY"), tr(ui, "ANNULER (4S)", "CANCEL (4S)"), UIAction::CancelSelfDestruct, true, 2});
+        }
+        if (hasDeconning) {
+          pbs.push_back({168, tr(ui, "[X] STOP DEM.", "[X] STOP DECON"), tr(ui, "ARRETER", "STOP"), UIAction::CancelDeconstruct, true, 1});
+        }
+        if (hasSite) {
+          pbs.push_back({156, tr(ui, "[X] ANNULER", "[X] CANCEL"), tr(ui, "REMB. 100%", "REFUND 100%"), UIAction::CancelBuild, true, 2});
+        }
+        if (hasDecon) {
+          pbs.push_back({154, tr(ui, "[R] DEMANT.", "[R] DECON"), tr(ui, "REMB. 60%", "REFUND 60%"), UIAction::DeconstructBuild, true, 1});
+        }
+        if (hasSDReady && !hasSDActive) {
+          pbs.push_back({116, "CTRL+D", "0% (4S)", UIAction::SelfDestructBuild, true, 2});
+        }
+
+        int totalW = 0;
+        for (const auto& p : pbs) totalW += p.w;
+        int gap = 8;
+        int avail = 628 - gap * std::max(0, static_cast<int>(pbs.size()) - 1);
+        int nextX = 18;
+        for (const auto& p : pbs) {
+          int bw = (totalW > avail && totalW > 0) ? (p.w * avail / totalW) : p.w;
+          out.push_back({nextX, y, bw, 46, p.l, p.s, p.act, p.en, -1, p.acc});
+          nextX += bw + gap;
+        }
+      }
+    }
+  }
+
+  return out;
+}
+
+bool hitTestButtons(const World& w, const UIState& ui, int mx, int my,
+                    UIAction& outAction, int& outPayload, bool& outEnabled) {
+  for (const auto& b : activeButtons(w, ui)) {
+    if (b.contains(mx, my)) {
+      outAction = b.action;
+      outPayload = b.payload;
+      outEnabled = b.enabled;
+      return true;
+    }
+  }
+  outEnabled = false;
+  return false;
+}
+
+void render(SDL_Renderer* r, const World& w, const UIState& ui) {
+  SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
+  SDL_SetRenderDrawColor(r, 12, 16, 24, 255);
+  SDL_RenderClear(r);
+
+  drawWorld(r, w, ui);
+
+  if (ui.screen == ScreenState::MainMenu) {
+    drawMainMenu(r, ui);
+  } else {
+    if (ui.screen == ScreenState::Playing) drawScreenOverlays(r, ui);
+    drawMinimapAndHud(r, w, ui);
+    if (w.state != 0) drawEndOverlay(r, w, ui);
+    if (ui.screen == ScreenState::Paused) drawPauseMenu(r, ui);
+  }
+
+  auto btns = activeButtons(w, ui);
+  for (const auto& b : btns) {
+    drawButton(r, b, ui.mx, ui.my);
+    if (b.action == UIAction::CancelQueue && b.payload == 0 && ui.sel.size() == 1) {
+      if (const Entity* prod = w.get(ui.sel[0])) {
+        if (!prod->bld.queue.empty()) {
+          float trainTime=stats(prod->bld.queue[0]).time;
+          if(prod->kind==Kind::Barracks&&prod->bld.tier>=2)trainTime*=0.8f;
+          float ratio = std::clamp(prod->bld.trainTimer / trainTime, 0.f, 1.f);
+          Draw::rect(r, b.x + 2, b.y + b.h - 4, static_cast<int>((b.w - 4) * ratio), 3, 95, 220, 255);
+        }
+      }
+    }
+  }
+}
+
+}  // namespace Renderer
+
+==================== C:\Users\Djahnis\Downloads\mini_rts\src\ui\Renderer.h ====================
+#pragma once
+
+#include "sim/Game.h"
+
+#include <SDL.h>
+#include <array>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+enum class UIAction {
+  None,
+  StartGame,
+  QuitGame,
+  ToggleLanguage,
+  ToggleFullscreen,
+  ResumeGame,
+  RestartGame,
+  MainMenu,
+  OpenPause,
+  PlaceFarm,
+  PlaceDepot,
+  PlaceBarracks,
+  PlaceHall,
+  RepairMode,
+  AdvanceTech2,
+  TrainUnit,
+  TrainScout,
+  TrainWarrior,
+  AttackMoveMode,
+  SelectIdleWorker,
+  SelectControlGroup,
+  CancelQueue,
+  CancelBuild,
+  ResetZoom,
+  ToggleMute,
+  VolumeDown,
+  VolumeUp,
+  DeconstructBuild,
+  CancelDeconstruct,
+  SelfDestructBuild,
+  CancelSelfDestruct,
+};
+
+enum class Language { French, English };
+
+struct UIButton {
+  int x = 0, y = 0, w = 0, h = 0;
+  std::string label;
+  std::string sublabel;
+  UIAction action = UIAction::None;
+  bool enabled = true;
+  int payload = -1;  // index de file ou index de groupe (0..2)
+  int accent = 0;    // 0 normal, 1 ambre (inactifs), 2 rouge (fight/annuler), 3 bleu (groupe)
+
+  bool hit(int mx, int my) const {
+    return enabled && mx >= x && mx < x + w && my >= y && my < y + h;
+  }
+
+  bool contains(int mx, int my) const {
+    return mx >= x && mx < x + w && my >= y && my < y + h;
+  }
+};
+
+struct FormationSlotPreview {
+  int unitId = -1;
+  Vec2 start;
+  Vec2 dest;
+};
+
+struct UIState {
+  static constexpr float ZOOM_MIN = 0.35f;
+  static constexpr float ZOOM_MAX = 2.5f;
+  static constexpr float ZOOM_STEP = 1.15f;
+
+  ScreenState screen = ScreenState::MainMenu;
+  Language language = Language::French;
+  bool fullscreen = false;
+  bool windowedBoundsSaved = false;
+  int windowedX = 0, windowedY = 0;
+  int windowedW = 0, windowedH = 0;
+  Vec2 cam;
+  float zoom = 1.f;
+  std::vector<int> sel;
+  bool placing = false;
+  Kind placeKind = Kind::Barracks;
+  bool attackMoveMode = false;
+  bool repairMode = false;
+  bool dragging = false;
+  int dragX = 0, dragY = 0;
+  int mx = 0, my = 0;
+
+  // Tracé de formation (clic droit glissé ou F + clic gauche glissé)
+  bool rdragPending = false;
+  bool rdragActive = false;
+  bool rdragAttackMove = false;
+  int rdragStartSX = 0, rdragStartSY = 0;
+  std::vector<Vec2> rdragPoints;
+
+  // Constructeur inactif (cycle Tab)
+  int lastIdleWorkerId = -1;
+
+  // Groupes de contrôle Ctrl+1..3 / 1..3 / Ctrl+²
+  std::array<std::vector<int>, 3> groups;
+  int lastGroupKey = -1;
+  uint32_t lastGroupTime = 0;
+
+  // Double-clic même type (vérifie la même entité cliquée)
+  uint32_t lastClickTime = 0;
+  int lastClickId = -1;
+  int lastClickX = 0, lastClickY = 0;
+
+  Vec2 s2w(int x, int y) const { return {x / zoom + cam.x, y / zoom + cam.y}; }
+  Vec2 w2s(Vec2 p) const { return {(p.x - cam.x) * zoom, (p.y - cam.y) * zoom}; }
+  void clampCam();
+};
+
+namespace Input {
+Entity* pick(World& w, int screenX, int screenY, const UIState& ui);
+Entity* pickWorld(World& w, Vec2 worldPos, float unitPickRadius = 14.f);
+void selectRect(World& w, UIState& ui, int x0, int y0, int x1, int y1);
+void command(World& w, const UIState& ui, Vec2 worldPos, bool append = false);
+void commandAttackMove(World& w, const UIState& ui, Vec2 worldPos, bool append = false);
+bool computeDrawLinePreview(const World& w, const UIState& ui,
+                            std::vector<FormationSlotPreview>& out);
+bool hasWorkerSelected(const World& w, const UIState& ui);
+bool hasCombatSelected(const World& w, const UIState& ui);
+bool hasProducerSelected(const World& w, const UIState& ui);
+bool hasHallSelected(const World& w, const UIState& ui);
+bool hasBarracksSelected(const World& w, const UIState& ui);
+bool hasUnderConstructionSelected(const World& w, const UIState& ui);
+void cancelSelectedBuildings(World& w, UIState& ui);
+int countIdleWorkers(const World& w);
+void selectNextIdleWorker(const World& w, UIState& ui);
+void assignControlGroup(const World& w, UIState& ui, int groupIdx);
+bool unassignControlGroups(UIState& ui);
+int unitControlGroup(const UIState& ui, int entityId);
+void selectControlGroup(const World& w, UIState& ui, int groupIdx);
+void trainSelected(World& w, const UIState& ui);
+void trainScoutSelected(World& w, const UIState& ui);
+void trainWarriorSelected(World& w, const UIState& ui);
+void placeAtMouse(World& w, UIState& ui);
+void pruneSelection(const World& w, UIState& ui);
+void zoomAt(UIState& ui, float factor, int anchorX, int anchorY);
+void resetZoom(UIState& ui);
+void centerCameraOn(UIState& ui, Vec2 worldPos);
+void centerCameraOnHall(const World& w, UIState& ui, int team);
+void resetForNewGame(const World& w, UIState& ui);
+void updateCamera(UIState& ui, float dt);
+void handleAction(UIAction action, int payload, World& w, UIState& ui,
+                  SDL_Window* window, bool& running);
+void handleKeyDown(const SDL_KeyboardEvent& kev, World& w, UIState& ui);
+void handleMouseDown(const SDL_MouseButtonEvent& ev, World& w, UIState& ui,
+                     SDL_Window* window, bool& running);
+void handleMouseUp(const SDL_MouseButtonEvent& ev, World& w, UIState& ui);
+void handleMouseMotion(int x, int y, UIState& ui);
+void handleMouseWheel(const SDL_MouseWheelEvent& ev, UIState& ui);
+bool hasDeconstructibleSelected(const World& w, const UIState& ui);
+bool hasDeconstructingSelected(const World& w, const UIState& ui);
+bool hasSelfDestructibleSelected(const World& w, const UIState& ui);
+bool hasSelfDestructingSelected(const World& w, const UIState& ui);
+
+}  // namespace Input
+
+namespace Renderer {
+SDL_Rect worldQueueRect(const Entity& b, size_t queueIdx, const UIState& ui);
+std::vector<UIButton> activeButtons(const World& w, const UIState& ui);
+bool hitTestButtons(const World& w, const UIState& ui, int mx, int my,
+                    UIAction& outAction, int& outPayload, bool& outEnabled);
+void render(SDL_Renderer* r, const World& w, const UIState& ui);
+}  // namespace Renderer

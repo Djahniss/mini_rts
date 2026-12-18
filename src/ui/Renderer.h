@@ -22,6 +22,8 @@ enum class UIAction {
   PlaceDepot,
   PlaceBarracks,
   PlaceHall,
+  RepairMode,
+  AdvanceTech2,
   TrainUnit,
   TrainScout,
   TrainWarrior,
@@ -83,6 +85,7 @@ struct UIState {
   bool placing = false;
   Kind placeKind = Kind::Barracks;
   bool attackMoveMode = false;
+  bool repairMode = false;
   bool dragging = false;
   int dragX = 0, dragY = 0;
   int mx = 0, my = 0;

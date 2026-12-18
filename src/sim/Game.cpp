@@ -338,8 +338,8 @@ void World::update(float dt) {
         else {
           teamTechTimer[team]-=dt; teamTechProgress[team]=std::clamp(1.f-teamTechTimer[team]/30.f,0.f,1.f);
           if(teamTechTimer[team]<=0.f){teamTechTimer[team]=0.f;teamTechProgress[team]=1.f;teamTechResearching[team]=false;teamTech[team]=2;
-            for(int id:buildingIds){Entity* b=get(id);if(b&&b->alive&&b->team==team&&b->bld.progress>=1.f){Stats es=effectiveStats(*b,2);b->hp=es.hp;}}
-            for(int id:farmIds){Entity* f=get(id);if(f&&f->alive&&f->team==team&&f->bld.progress>=1.f){f->hp=effectiveStats(*f,2).hp;}}
+            for(int id:buildingIds){Entity* b=get(id);if(b&&b->alive&&b->team==team&&b->bld.progress>=1.f){float oldMax=effectiveStats(*b,1).hp;float ratio=std::clamp(b->hp/std::max(1.f,oldMax),0.f,1.f);b->hp=std::max(1.f,effectiveStats(*b,2).hp*ratio);}}
+            for(int id:farmIds){Entity* f=get(id);if(f&&f->alive&&f->team==team&&f->bld.progress>=1.f){float oldMax=effectiveStats(*f,1).hp;float ratio=std::clamp(f->hp/std::max(1.f,oldMax),0.f,1.f);f->hp=std::max(1.f,effectiveStats(*f,2).hp*ratio);}}
             emitSfx(SfxType::TechComplete,{0.f,0.f},team,false);}
         }
       }

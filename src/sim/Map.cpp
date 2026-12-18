@@ -210,7 +210,7 @@ void World::updateFog() {
     for (int id : ids) {
       const Entity* e = get(id);
       if (!e || !e->alive || e->team != 0) continue;
-      float r = stats(e->kind).sight;
+      float r = effectiveStats(*e, teamTech[0]).sight;
       int cx = tileOf(e->pos.x);
       int cy = tileOf(e->pos.y);
       int ri = static_cast<int>(std::ceil(r));

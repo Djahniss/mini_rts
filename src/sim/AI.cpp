@@ -14,14 +14,25 @@ constexpr int AI_TEAM = 1;
 constexpr int PLAYER_TEAM = 0;
 
 bool isCombatUnit(const Entity& e) {
-  return e.kind == Kind::Archer || e.kind == Kind::Warrior;
+  if(e.kind==Kind::Scout||e.kind==Kind::Worker||isStructure(e))return false;
+  return stats(e.kind).damage>0.f;
 }
 
 float unitPower(const Entity& e) {
-  if (e.kind == Kind::Warrior) return 1.45f * (0.45f + 0.55f * (e.hp / stats(Kind::Warrior).hp));
-  if (e.kind == Kind::Archer)  return 1.20f * (0.45f + 0.55f * (e.hp / stats(Kind::Archer).hp));
-  if (e.kind == Kind::Scout)   return 0.20f;
-  return 0.f;
+  if(isStructure(e)||stats(e.kind).damage<=0.f)return 0.f;
+  float maxHp=stats(e.kind).hp;
+  float ratio=maxHp>0.f?e.hp/maxHp:0.f;
+  ratio=std::clamp(ratio,0.f,1.f);
+  float hpPart=0.45f+0.55f*ratio;
+  if(e.kind==Kind::Falconet)return 1.80f*hpPart;
+  if(e.kind==Kind::Grenadier)return 1.35f*hpPart;
+  if(e.kind==Kind::Hussar||e.kind==Kind::Dragoon)return 1.30f*hpPart;
+  if(e.kind==Kind::Warrior||e.kind==Kind::Musketeer)return 1.45f*hpPart;
+  if(e.kind==Kind::Skirmisher)return 1.25f*hpPart;
+  if(e.kind==Kind::Pikeman||e.kind==Kind::Militia)return 1.05f*hpPart;
+  if(e.kind==Kind::Archer)return 1.20f*hpPart;
+  if(e.kind==Kind::Scout)return 0.20f;
+  return 0.9f*hpPart;
 }
 
 Vec2 normalizeOr(Vec2 v, Vec2 fallback) {
@@ -69,7 +80,7 @@ void issueAttackMoveSmart(World& w, Entity& e, Vec2 dst) {
 // Vérifie si une position est visible par une unité ou un bâtiment IA (sans maphack).
 bool isVisibleToAI(const World& w, const std::vector<const Entity*>& aiEntities, Vec2 pos) {
   for (const Entity* f : aiEntities) {
-    float r = stats(f->kind).sight * TILE;
+    float r = effectiveStats(*f, w.teamTech[f->team >= 0 && f->team < 2 ? f->team : 0]).sight * TILE;
     if (dist(f->pos, pos) <= r) return true;
   }
   if (w.ai.alertTimer > 0.f && dist(pos, w.ai.lastAlertPos) <= TILE * 5.0f) return true;
@@ -380,9 +391,14 @@ void updateRallyPoints(World& w, const IntelSnapshot& intel) {
   for (const Entity* cb : intel.myBarracks) {
     if (cb->bld.progress < 1.f) continue;
     if (Entity* b = w.get(cb->id)) {
-      if (!b->rally.active || dist(b->rally.pos, rally) > TILE * 1.2f) {
-        w.setRallyPoint(*b, rally, nullptr);
-      }
+      if (!b->rally.active || dist(b->rally.pos, rally) > TILE * 1.2f) w.setRallyPoint(*b, rally, nullptr);
+    }
+  }
+  for(int id:w.buildingIds){
+    Entity* b=w.get(id);
+    if(!b||!b->alive||b->team!=AI_TEAM||b->bld.progress<1.f)continue;
+    if(b->kind==Kind::Stable||b->kind==Kind::Foundry){
+      if(!b->rally.active||dist(b->rally.pos,rally)>TILE*1.2f)w.setRallyPoint(*b,rally,nullptr);
     }
   }
 }
@@ -428,8 +444,14 @@ void runMacro(World& w, const IntelSnapshot& intel) {
   for (const Entity* bb : intel.myBarracks) {
     for (Kind k : bb->bld.queue) {
       if (k == Kind::Archer) queuedArchers++;
-      else if (k == Kind::Warrior) queuedWarriors++;
+      else if (k == Kind::Warrior || k == Kind::Militia || k == Kind::Pikeman ||
+               k == Kind::Musketeer || k == Kind::Skirmisher) queuedWarriors++;
     }
+  }
+  for(int id:w.buildingIds){
+    Entity* pb=w.get(id);
+    if(!pb||!pb->alive||pb->team!=AI_TEAM)continue;
+    for(Kind k:pb->bld.queue){if(k==Kind::Hussar||k==Kind::Dragoon||k==Kind::Grenadier||k==Kind::Falconet)queuedWarriors++;}
   }
 
   const bool underAttack = !intel.homeThreats.empty() || w.ai.alertTimer > 0.f;
@@ -464,6 +486,13 @@ void runMacro(World& w, const IntelSnapshot& intel) {
       Entity* b = placeNearDir(w, Kind::Barracks, hall->bld.tx, hall->bld.ty, toEnemy, 3, 6, true);
       if (!b) b = placeNearDir(w, Kind::Barracks, hall->bld.tx, hall->bld.ty, toEnemy, 3, 9, false);
       assignBuildersSafe(w, intel, b, 2);
+    }
+
+    if(w.teamTech[AI_TEAM]>=2){
+      bool hasStable=false,hasFoundry=false;
+      for(int id:w.buildingIds){Entity* eb=w.get(id);if(eb&&eb->alive&&eb->team==AI_TEAM){hasStable|=eb->kind==Kind::Stable;hasFoundry|=eb->kind==Kind::Foundry;}}
+      if(!hasStable&&w.canAfford(AI_TEAM,stats(Kind::Stable).cost)){Entity* s=placeNearDir(w,Kind::Stable,hall->bld.tx,hall->bld.ty,toEnemy,4,8,true);assignBuildersSafe(w,intel,s,2);}
+      if(!hasFoundry&&w.canAfford(AI_TEAM,stats(Kind::Foundry).cost)){Entity* f=placeNearDir(w,Kind::Foundry,hall->bld.tx,hall->bld.ty,toEnemy,4,9,true);assignBuildersSafe(w,intel,f,2);}
     }
 
     // Priorité #2 : Fermes dimensionnées sur le NOMBRE RÉEL d'ouvriers (zéro gaspillage de bois!)
@@ -681,6 +710,12 @@ void runMacro(World& w, const IntelSnapshot& intel) {
     }
   }
 
+  // Tech 2 savings and research
+  if(w.teamTech[AI_TEAM]<2 && !w.teamTechResearching[AI_TEAM] && barracks>=1 &&
+     workers>=7 && totalCombat>=3 && w.canAfford(AI_TEAM,Cost{200,0,150}) && !underAttack){
+    w.startTech2(AI_TEAM);
+  }
+
   // 6) Entraînement adaptatif Guerriers / Archers (contre-composition, sans snipe à 90N!)
   float targetWarriorRatio = 0.55f;
   if (w.ai.seenEnemyArchers > w.ai.seenEnemyWarriors + 1) {
@@ -703,25 +738,31 @@ void runMacro(World& w, const IntelSnapshot& intel) {
                          (static_cast<float>(totalW) < static_cast<float>(totalCombat + 1) * targetWarriorRatio);
 
     if (preferWarrior) {
-      if (w.canAfford(AI_TEAM, stats(Kind::Warrior).cost) && w.train(*b, Kind::Warrior)) {
-        totalW++;
-        totalCombat++;
-      } else if (w.gold(AI_TEAM) >= stats(Kind::Warrior).cost.gold && w.food(AI_TEAM) < 100) {
-        // Attendre 100N pour le guerrier au lieu de gaspiller la nourriture à 90N sur un archer!
-        continue;
+      Kind pick = w.teamTech[AI_TEAM]>=2 ? Kind::Warrior : Kind::Militia;
+      if (w.canAfford(AI_TEAM, stats(pick).cost) && w.train(*b, pick)) {
+        totalW++; totalCombat++;
       } else if (w.canAfford(AI_TEAM, stats(Kind::Archer).cost) && w.train(*b, Kind::Archer)) {
-        totalA++;
-        totalCombat++;
+        totalA++; totalCombat++;
       }
     } else {
       if (w.canAfford(AI_TEAM, stats(Kind::Archer).cost) && w.train(*b, Kind::Archer)) {
-        totalA++;
-        totalCombat++;
-      } else if (w.wood(AI_TEAM) >= stats(Kind::Archer).cost.wood && w.food(AI_TEAM) < 90) {
-        continue;
-      } else if (w.canAfford(AI_TEAM, stats(Kind::Warrior).cost) && w.train(*b, Kind::Warrior)) {
-        totalW++;
-        totalCombat++;
+        totalA++; totalCombat++;
+      } else {
+        Kind pick = w.teamTech[AI_TEAM]>=2 ? Kind::Warrior : Kind::Militia;
+        if (w.canAfford(AI_TEAM, stats(pick).cost) && w.train(*b, pick)) {totalW++;totalCombat++;}
+      }
+    }
+  }
+
+  if(w.teamTech[AI_TEAM]>=2){
+    for(int id:w.buildingIds){
+      Entity* pb=w.get(id);if(!pb||!pb->alive||pb->team!=AI_TEAM||pb->bld.progress<1.f||pb->bld.queue.size()>=2)continue;
+      if(pb->kind==Kind::Stable){
+        Kind k=(totalCombat%2==0)?Kind::Hussar:Kind::Dragoon;
+        w.train(*pb,k);
+      }else if(pb->kind==Kind::Foundry){
+        Kind k=(totalCombat%3==0)?Kind::Falconet:Kind::Grenadier;
+        w.train(*pb,k);
       }
     }
   }
@@ -874,6 +915,14 @@ const Entity* chooseBestTarget(const World& w, const Entity& attacker,
     float score = 0.f;
     if (t->kind == Kind::Warrior) score += (attacker.kind == Kind::Archer) ? 38.f : 34.f;
     else if (t->kind == Kind::Archer) score += (attacker.kind == Kind::Warrior) ? 48.f : 42.f;
+    else if (t->kind == Kind::Falconet) score += 58.f;
+    else if (t->kind == Kind::Grenadier) score += 46.f;
+    else if (t->kind == Kind::Musketeer) score += 44.f;
+    else if (t->kind == Kind::Skirmisher) score += 40.f;
+    else if (t->kind == Kind::Hussar) score += 50.f;
+    else if (t->kind == Kind::Dragoon) score += 46.f;
+    else if (t->kind == Kind::Pikeman) score += 36.f;
+    else if (t->kind == Kind::Militia) score += 32.f;
     else if (t->kind == Kind::Worker) score += defending ? 14.f : 26.f;
     else if (t->kind == Kind::Scout) score += 12.f;
 
@@ -981,7 +1030,8 @@ void microArmy(World& w, const IntelSnapshot& intel, float dt) {
 
   std::vector<const Entity*> friendlyArchers;
   for (const Entity* u : intel.myCombat) {
-    if (u->kind == Kind::Archer) friendlyArchers.push_back(u);
+    if (u->kind == Kind::Archer || u->kind == Kind::Musketeer || u->kind == Kind::Skirmisher ||
+        u->kind == Kind::Dragoon || u->kind == Kind::Falconet) friendlyArchers.push_back(u);
   }
 
   std::unordered_map<int, float> incomingDmg;
@@ -996,11 +1046,12 @@ void microArmy(World& w, const IntelSnapshot& intel, float dt) {
     const Stats& s = stats(u->kind);
 
     // 1) Micro de kiting pour les Archers (reculer pendant le rechargement si un guerrier approche!)
-    if (u->kind == Kind::Archer) {
+    if (u->kind == Kind::Archer || u->kind == Kind::Musketeer || u->kind == Kind::Skirmisher ||
+        u->kind == Kind::Dragoon || u->kind == Kind::Falconet) {
       const Entity* closestMelee = nullptr;
       float bestMeleeD = 66.f;
       for (const Entity* ec : intel.visEnemyCombat) {
-        if (ec->kind != Kind::Warrior && ec->kind != Kind::Scout) continue;
+        if (ec->kind!=Kind::Warrior&&ec->kind!=Kind::Militia&&ec->kind!=Kind::Pikeman&&ec->kind!=Kind::Hussar&&ec->kind!=Kind::Grenadier&&ec->kind!=Kind::Scout) continue;
         float d = dist(u->pos, ec->pos);
         if (d < bestMeleeD) { bestMeleeD = d; closestMelee = ec; }
       }
